@@ -1,0 +1,20 @@
+{
+  "name": "unifi-protect-door-entry",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Door entry card for UniFi Protect doorbells in Home Assistant",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "rollup -c",
+    "watch": "rollup -c -w"
+  },
+  "dependencies": {
+    "lit": "^3.3.0",
+    "pako": "^2.1.0"
+  },
+  "devDependencies": {
+    "@rollup/plugin-node-resolve": "^16.0.0",
+    "rollup": "^4.0.0"
+  }
+}

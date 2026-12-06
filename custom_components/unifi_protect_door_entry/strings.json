@@ -1,0 +1,14 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "UniFi Protect Door Entry",
+        "description": "Adds the UniFi Protect Door Entry card to your dashboards, with a low-latency video and two-way audio connection to your UniFi Protect doorbells.\n\nIt uses your existing UniFi Protect integration, which must be set up with a username and password."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "UniFi Protect Door Entry is already set up.",
+      "unifiprotect_not_configured": "Set up the UniFi Protect integration first."
+    }
+  }
+}

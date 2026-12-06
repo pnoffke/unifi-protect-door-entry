@@ -1,0 +1,14 @@
+{
+  "domain": "unifi_protect_door_entry",
+  "name": "UniFi Protect Door Entry",
+  "codeowners": ["@pnoffke"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http", "unifiprotect", "websocket_api"],
+  "documentation": "https://github.com/pnoffke/unifi-protect-door-entry",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/pnoffke/unifi-protect-door-entry/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

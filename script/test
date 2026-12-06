@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Run the tests. Needs Linux (Home Assistant doesn't run on Windows): from Windows, use
+#   docker run --rm -v "$PWD:/repo:ro" -w /repo python:3.14 bash script/test
+set -euo pipefail
+
+pip install -q --root-user-action=ignore pytest-homeassistant-custom-component
+
+# The stock integrations this one sets up, with their requirements at the versions this Home
+# Assistant pins.
+REQS=$(python - <<'PY'
+import json, pathlib, homeassistant.components as c
+base = pathlib.Path(c.__path__[0])
+reqs = []
+for d in ("unifiprotect", "unifi_discovery", "frontend"):
+    reqs += json.loads((base / d / "manifest.json").read_text())["requirements"]
+print(" ".join(reqs))
+PY
+)
+pip install -q --root-user-action=ignore $REQS
+python -c "import homeassistant.const as c; print('Home Assistant', c.__version__)"
+
+# Home Assistant must be imported before pytest's plugins, some of which import httpx.
+export PYTHONDONTWRITEBYTECODE=1
+python -c "import sys, homeassistant, pytest; sys.exit(pytest.main(['-p', 'no:cacheprovider'] + sys.argv[1:]))" "$@"

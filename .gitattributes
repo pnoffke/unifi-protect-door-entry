@@ -1,0 +1,4 @@
+* text=auto eol=lf
+
+# Built from src/ by Rollup (npm run build).
+custom_components/unifi_protect_door_entry/frontend/*.js linguist-generated=true
