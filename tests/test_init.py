@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -50,7 +52,10 @@ async def test_card_served_and_loaded(
 ) -> None:
     urls = hass.data[DATA_EXTRA_MODULE_URL].urls
     card_urls = [url for url in urls if url.startswith(CARD_URL_PATH)]
-    assert card_urls == [f"{CARD_URL_PATH}?v=0.1.0"]
+    version = json.loads(
+        (Path(__file__).parents[1] / "custom_components" / DOMAIN / "manifest.json").read_text()
+    )["version"]
+    assert card_urls == [f"{CARD_URL_PATH}?v={version}"]
 
     client = await hass_client()
     response = await client.get(card_urls[0])

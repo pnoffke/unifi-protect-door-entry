@@ -3,12 +3,101 @@
     "step": {
       "user": {
         "title": "UniFi Protect Door Entry",
-        "description": "Adds the UniFi Protect Door Entry card to your dashboards, with a low-latency video and two-way audio connection to your UniFi Protect doorbells.\n\nIt uses your existing UniFi Protect integration, which must be set up with a username and password."
+        "description": "Adds the UniFi Protect Door Entry card to your dashboards, with a low-latency video and two-way audio connection to your UniFi Protect doorbells.\n\nIt uses your existing UniFi Protect integration, which must be set up with a username and password.\n\nAfter setting it up, add a door to choose its door release, release time and the NFC tags that open it."
       }
     },
     "abort": {
       "single_instance_allowed": "UniFi Protect Door Entry is already set up.",
       "unifiprotect_not_configured": "Set up the UniFi Protect integration first."
+    }
+  },
+  "config_subentries": {
+    "door": {
+      "entry_type": "Door",
+      "initiate_flow": {
+        "user": "Add door",
+        "reconfigure": "Reconfigure door"
+      },
+      "step": {
+        "door": {
+          "title": "Door",
+          "description": "The doorbell at this door and the switch that releases its latch. The door entry card's door button and NFC tags both use these settings.",
+          "data": {
+            "camera_entity_id": "Doorbell",
+            "name": "Name",
+            "release_entity_id": "Door release",
+            "release_mode": "How the release ends",
+            "release_seconds": "Release time"
+          },
+          "data_description": {
+            "camera_entity_id": "The doorbell's camera, from the UniFi Protect integration.",
+            "name": "Used in notifications and the logbook. Defaults to the doorbell's name.",
+            "release_entity_id": "The switch or input boolean that releases the door's latch while it's on.",
+            "release_mode": "If the door release relay has its own auto turn-off timer, let it end the release: that keeps the latch safe even if Home Assistant stops responding.",
+            "release_seconds": "How long the latch stays released. With the relay's timer, set this to the relay's time: if the relay hasn't turned off 3 seconds after it, Home Assistant turns it off."
+          }
+        },
+        "access": {
+          "title": "Access and notifications",
+          "description": "Choose who can open {door} with an NFC tag. Tags are registered to people in UniFi Protect. A scan only opens the door while its user is active there.{no_tags}",
+          "data": {
+            "nfc_tags": "NFC tags that open the door",
+            "notify_services": "Phones to notify"
+          },
+          "data_description": {
+            "nfc_tags": "Scanning one of these on the doorbell releases the door.",
+            "notify_services": "These phones get a notification when an NFC tag opens the door, and a critical alert if the door release doesn't confirm it turned off."
+          }
+        }
+      },
+      "error": {
+        "already_configured": "This doorbell already has a door.",
+        "protect_unavailable": "The UniFi Protect integration for this doorbell isn't loaded, or is set up with an API key only. It needs a username and password."
+      },
+      "abort": {
+        "reconfigure_successful": "The door's settings are saved."
+      }
+    }
+  },
+  "selector": {
+    "release_mode": {
+      "options": {
+        "timer": "Home Assistant turns it off after the release time",
+        "relay": "The relay's own auto turn-off timer ends it"
+      }
+    }
+  },
+  "services": {
+    "release_door": {
+      "name": "Release door",
+      "description": "Releases a door's latch for its release time, then checks it's locked again. The door entry card's door button uses this.",
+      "fields": {
+        "camera_entity_id": {
+          "name": "Doorbell",
+          "description": "The camera of the doorbell at the door."
+        }
+      }
+    },
+    "end_door_release": {
+      "name": "End door release",
+      "description": "Ends a door's release now, then checks it's locked again.",
+      "fields": {
+        "camera_entity_id": {
+          "name": "Doorbell",
+          "description": "The camera of the doorbell at the door."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "door_not_configured": {
+      "message": "No door is set up for {camera_entity_id} in UniFi Protect Door Entry."
+    },
+    "release_failed": {
+      "message": "Couldn't release {door}: {error}"
+    },
+    "end_release_failed": {
+      "message": "Couldn't end the release of {door}: {error}"
     }
   }
 }

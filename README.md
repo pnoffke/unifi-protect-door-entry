@@ -15,6 +15,10 @@ UniFi Protect app does, so video starts quickly and talking to a visitor feels l
 - Low-latency live video from the doorbell, connected directly between the browser and the console
 - Two-way audio: press to talk to the visitor
 - A door release button for any `switch` or `input_boolean`
+- NFC entry: scanning a tag registered in UniFi Protect releases the door, for the tags you choose
+- Makes sure the door locks again: checks the release turned off, polls Z-Wave relays to confirm it,
+  and sends a critical alert to your phones if it can't
+- Works with a relay's own auto turn-off timer, or times the release itself
 - The package camera (G4 Doorbell Pro) as a picture-in-picture view
 - Optional doorbell chime on the tablet when someone rings
 - Optional live preview when motion is detected
@@ -45,6 +49,25 @@ The integration adds the card to every dashboard itself: you don't need to add a
 
 Copy `custom_components/unifi_protect_door_entry` into your Home Assistant `config/custom_components`
 folder, restart, and add the integration as above.
+
+## Adding a door
+
+On the integration's page, choose **Add door**, then:
+
+1. **Door:** choose the doorbell, the switch that releases the door's latch, and how long the latch
+   stays released. If the relay has its own auto turn-off timer (for example Zooz ZEN51/ZEN17
+   parameter 2), choose **The relay's own auto turn-off timer ends it** and set the release time to
+   the relay's: the relay then ends every release, even if Home Assistant stops responding. If the
+   relay hasn't turned off 3 seconds after the release time, Home Assistant turns it off.
+2. **Access and notifications:** tick the NFC tags that open the door. They're listed with the
+   people they're registered to in UniFi Protect. Then tick the phones to notify (Home Assistant
+   Companion app): they're told who opened the door with an NFC tag, and get a critical alert if
+   the release doesn't confirm it turned off.
+
+To change a door's settings later, choose **Reconfigure** on it.
+
+A scan opens the door only if the tag is ticked **and** its user is still active in UniFi Protect,
+so removing a tag or deactivating a user in UniFi Protect stops it working straight away.
 
 ## Adding the card
 
@@ -79,18 +102,36 @@ idle_return_path:
 
 ### The door release
 
-Tapping **open door** turns the door release on. The button then shows **cancel**: tap it to turn
-the release off early. Otherwise the card turns it off again after 5 seconds.
-
-That timer runs in the browser, so it can't help if the tablet loses its connection or the page is
-closed while the door is open. Many door strikes must only be energised briefly. If yours is driven
-by a relay with an auto-off timer (for example Zooz ZEN51/ZEN17 parameter 2), set it as a safety
-net, so the strike is never left energised.
+Tapping **open door** releases the door; the button then shows **cancel**, to end the release
+early. If the integration has a door for the card's doorbell, the button uses that door's release
+time and checks. Otherwise the card turns the release on itself and off again after 5 seconds.
 
 ### Autoplay and the chime
 
 Browsers only play sound after someone has interacted with the page. On a wall tablet, tap the
 dashboard once after loading it, or use a kiosk browser that allows autoplay.
+
+## Actions and events
+
+The card's door button uses two actions, which automations and scripts can use too:
+
+- `unifi_protect_door_entry.release_door`: release a door for its release time, then check it's
+  locked again.
+- `unifi_protect_door_entry.end_door_release`: end a release now.
+
+Both take `camera_entity_id`, the door's doorbell. The user must be allowed to control the door
+release switch.
+
+Every release, refused NFC tag and failure fires a `unifi_protect_door_entry_door` event, shown in
+the logbook:
+
+| `type` | When | Other data |
+|---|---|---|
+| `released` | The door was released | `method` (`nfc` or `action`), `name`, `nfc_id` |
+| `refused` | An NFC tag was scanned but didn't open the door | `name`, `nfc_id`, `reason` (`not_allowed` or `user_not_active`) |
+| `release_failed` | The release didn't confirm it turned off | |
+
+Each also has `door`, `camera_entity_id` and `release_entity_id`.
 
 ## How it works
 

@@ -1,0 +1,576 @@
+"""Doors: the settings flow, NFC scans, releases, the checks that follow and the card's actions."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Generator
+from dataclasses import dataclass, field
+import asyncio
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER, ConfigSubentryData
+from homeassistant.core import Context, HomeAssistant, ServiceCall
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockUser,
+    async_capture_events,
+    async_mock_service,
+)
+
+from custom_components.unifi_protect_door_entry import door as door_module
+from custom_components.unifi_protect_door_entry.const import DOMAIN, EVENT_DOOR
+
+CAMERA = "camera.front_doorbell"
+NFC = "event.front_doorbell_nfc"
+RELEASE = "switch.door_release"
+PHONE = "mobile_app_phone"
+
+
+@pytest.fixture(autouse=True)
+def short_delays() -> Generator[None]:
+    with (
+        patch.object(door_module, "VERIFY_DELAY_SECONDS", 0.01),
+        patch.object(door_module, "RELAY_GRACE_SECONDS", 0.1),
+    ):
+        yield
+
+
+@dataclass
+class FakeRelay:
+    """A door release switch. Optionally with its own auto turn-off timer, or losing reports."""
+
+    hass: HomeAssistant
+    auto_off: float | None = None
+    reports: bool = True
+    calls: list[str] = field(default_factory=list)
+    refreshes: int = 0
+    _timer: asyncio.TimerHandle | None = None
+
+    def install(self) -> None:
+        async def turn_on(call: ServiceCall) -> None:
+            self.calls.append("on")
+            self._set("on")
+            if self.auto_off is not None:
+                if self._timer:
+                    self._timer.cancel()
+                self._timer = self.hass.loop.call_later(self.auto_off, self._timed_out)
+
+        async def turn_off(call: ServiceCall) -> None:
+            self.calls.append("off")
+            self._set("off")
+
+        async def refresh_value(call: ServiceCall) -> None:
+            self.refreshes += 1
+            if self.reports:
+                state = self.hass.states.get(RELEASE)
+                self.hass.states.async_set(RELEASE, state.state, force_update=True)
+
+        self.hass.services.async_register("switch", "turn_on", turn_on)
+        self.hass.services.async_register("switch", "turn_off", turn_off)
+        self.hass.services.async_register("zwave_js", "refresh_value", refresh_value)
+        self.hass.states.async_set(RELEASE, "off")
+
+    def _timed_out(self) -> None:
+        self.calls.append("relay timer")
+        self._set("off")
+
+    def _set(self, state: str) -> None:
+        if self.reports:
+            self.hass.states.async_set(RELEASE, state)
+
+
+@pytest.fixture
+def relay(hass: HomeAssistant) -> FakeRelay:
+    relay = FakeRelay(hass)
+    relay.install()
+    return relay
+
+
+@pytest.fixture
+def notifications(hass: HomeAssistant) -> list[ServiceCall]:
+    return async_mock_service(hass, "notify", PHONE)
+
+
+@pytest.fixture
+def door_events(hass: HomeAssistant) -> list[Any]:
+    return async_capture_events(hass, EVENT_DOOR)
+
+
+DoorFactory = Callable[..., Awaitable[MockConfigEntry]]
+
+
+@pytest.fixture
+def setup_door(hass: HomeAssistant, protect_camera: Any, relay: FakeRelay) -> DoorFactory:
+    """Set up the integration with one door. Keyword arguments override its settings."""
+
+    async def setup(**overrides: Any) -> MockConfigEntry:
+        assert await async_setup_component(hass, "http", {})
+        hass.states.async_set(NFC, "unknown")
+        data = {
+            "name": "Front Door",
+            "camera_entity_id": CAMERA,
+            "release_entity_id": RELEASE,
+            "release_mode": "timer",
+            "release_seconds": 0.2,
+            "nfc_tags": ["04AAAA", "04CCCC"],
+            "notify_services": [PHONE],
+        } | overrides
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            data={},
+            title="UniFi Protect Door Entry",
+            subentries_data=[
+                ConfigSubentryData(
+                    data=data, subentry_type="door", title=data["name"], unique_id=CAMERA
+                )
+            ],
+        )
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        return entry
+
+    return setup
+
+
+def scan(
+    hass: HomeAssistant,
+    nfc_id: str,
+    name: str = "",
+    status: str = "ACTIVE",
+    **attributes: Any,
+) -> None:
+    """A scan on the doorbell, as the UniFi Protect NFC event entity reports it."""
+    hass.states.async_set(
+        NFC,
+        dt_util.utcnow().isoformat(),
+        {
+            "event_type": "scanned",
+            "nfc_id": nfc_id,
+            "full_name": name,
+            "user_status": status,
+            **attributes,
+        },
+    )
+
+
+def make_zwave_relay(hass: HomeAssistant) -> None:
+    """Make the door release a Z-Wave entity, so it's polled to confirm it's off."""
+    hass.states.async_remove(RELEASE)
+    entity = er.async_get(hass).async_get_or_create(
+        "switch", "zwave_js", "relay", suggested_object_id="door_release"
+    )
+    assert entity.entity_id == RELEASE
+    hass.states.async_set(RELEASE, "off")
+
+
+async def settle(hass: HomeAssistant) -> None:
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+def selector_options(result: dict[str, Any], key: str) -> dict[str, str]:
+    for marker, selector in result["data_schema"].schema.items():
+        if marker == key:
+            return {option["value"]: option["label"] for option in selector.config["options"]}
+    raise KeyError(key)
+
+
+# The settings flow.
+
+
+async def test_add_door(
+    hass: HomeAssistant,
+    door_entry: MockConfigEntry,
+    relay: FakeRelay,
+    notifications: list[ServiceCall],
+) -> None:
+    result = await hass.config_entries.subentries.async_init(
+        (door_entry.entry_id, "door"), context={"source": SOURCE_USER}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "door"
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            "camera_entity_id": CAMERA,
+            "release_entity_id": RELEASE,
+            "release_mode": "relay",
+            "release_seconds": 4.0,
+        },
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "access"
+    # Every registered tag, by who it's assigned to.
+    assert selector_options(result, "nfc_tags") == {
+        "04BBBB": "Alex Jones (04BBBB)",
+        "04CCCC": "Former Tenant (04CCCC) - user not active in UniFi Protect",
+        "04AAAA": "Sam Smith (04AAAA)",
+    }
+    assert list(selector_options(result, "nfc_tags")) == ["04BBBB", "04CCCC", "04AAAA"]
+    assert selector_options(result, "notify_services") == {PHONE: f"{PHONE} (notify.{PHONE})"}
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"nfc_tags": ["04AAAA"], "notify_services": [PHONE]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    # Named after the doorbell by default.
+    assert result["title"] == "Front Doorbell"
+    assert result["data"] == {
+        "name": "Front Doorbell",
+        "camera_entity_id": CAMERA,
+        "release_entity_id": RELEASE,
+        "release_mode": "relay",
+        "release_seconds": 4,
+        "nfc_tags": ["04AAAA"],
+        "notify_services": [PHONE],
+    }
+    await hass.async_block_till_done()
+
+    # The new door is running.
+    doors = door_entry.runtime_data.doors
+    assert [door.config.name for door in doors.values()] == ["Front Doorbell"]
+
+
+async def test_add_second_door_for_doorbell(
+    hass: HomeAssistant, setup_door: DoorFactory
+) -> None:
+    entry = await setup_door()
+    result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "door"), context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            "camera_entity_id": CAMERA,
+            "release_entity_id": RELEASE,
+            "release_mode": "timer",
+            "release_seconds": 4,
+        },
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"camera_entity_id": "already_configured"}
+
+
+async def test_add_door_not_a_protect_camera(
+    hass: HomeAssistant, door_entry: MockConfigEntry, relay: FakeRelay
+) -> None:
+    other = er.async_get(hass).async_get_or_create("camera", "demo", "cam")
+    result = await hass.config_entries.subentries.async_init(
+        (door_entry.entry_id, "door"), context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            "camera_entity_id": other.entity_id,
+            "release_entity_id": RELEASE,
+            "release_mode": "timer",
+            "release_seconds": 4,
+        },
+    )
+    assert result["errors"] == {"camera_entity_id": "protect_unavailable"}
+
+
+async def test_reconfigure_door(hass: HomeAssistant, setup_door: DoorFactory) -> None:
+    # 04ZZZZ was selected, then removed from UniFi Protect.
+    entry = await setup_door(nfc_tags=["04AAAA", "04ZZZZ"])
+    subentry_id = next(iter(entry.subentries))
+    old_door = entry.runtime_data.doors[subentry_id]
+
+    result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "door"),
+        context={"source": SOURCE_RECONFIGURE, "subentry_id": subentry_id},
+    )
+    assert result["step_id"] == "door"
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            "camera_entity_id": CAMERA,
+            "name": "Front Door",
+            "release_entity_id": RELEASE,
+            "release_mode": "relay",
+            "release_seconds": 5,
+        },
+    )
+    assert result["step_id"] == "access"
+    # A removed tag is still listed while it's selected, so it can be deselected.
+    assert selector_options(result, "nfc_tags")["04ZZZZ"] == "04ZZZZ - no longer in UniFi Protect"
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"nfc_tags": ["04AAAA", "04BBBB"], "notify_services": []}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+
+    subentry = entry.subentries[subentry_id]
+    assert subentry.data["release_mode"] == "relay"
+    assert subentry.data["release_seconds"] == 5
+    assert subentry.data["nfc_tags"] == ["04AAAA", "04BBBB"]
+    # The door was restarted with its new settings.
+    door = entry.runtime_data.doors[subentry_id]
+    assert door is not old_door
+    assert door.config.nfc_tags == {"04AAAA", "04BBBB"}
+
+
+# NFC scans.
+
+
+async def test_scan_releases_door_timer_mode(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    notifications: list[ServiceCall],
+    door_events: list[Any],
+) -> None:
+    await setup_door()
+    scan(hass, "04AAAA", "Sam Smith")
+    await settle(hass)
+
+    # Home Assistant ended the release after the release time.
+    assert relay.calls == ["on", "off"]
+    assert hass.states.get(RELEASE).state == "off"
+    assert [event.data["type"] for event in door_events] == ["released"]
+    assert door_events[0].data | {} == {
+        "type": "released",
+        "door": "Front Door",
+        "camera_entity_id": CAMERA,
+        "release_entity_id": RELEASE,
+        "method": "nfc",
+        "name": "Sam Smith",
+        "nfc_id": "04AAAA",
+    }
+    assert [call.data["message"] for call in notifications] == [
+        "Sam Smith opened the door with an NFC tag."
+    ]
+    assert notifications[0].data["title"] == "Front Door"
+
+
+async def test_scan_relay_mode_relay_ends_release(
+    hass: HomeAssistant, setup_door: DoorFactory, relay: FakeRelay
+) -> None:
+    relay.auto_off = 0.1
+    await setup_door(release_mode="relay", release_seconds=0.1)
+    scan(hass, "04AAAA", "Sam Smith")
+    await settle(hass)
+
+    # The relay's timer ended it: Home Assistant didn't turn it off.
+    assert relay.calls == ["on", "relay timer"]
+
+
+async def test_scan_relay_mode_relay_doesnt_end_release(
+    hass: HomeAssistant, setup_door: DoorFactory, relay: FakeRelay
+) -> None:
+    await setup_door(release_mode="relay", release_seconds=0.1)
+    scan(hass, "04AAAA", "Sam Smith")
+    await settle(hass)
+
+    # No relay timer: Home Assistant turned it off after the grace time.
+    assert relay.calls == ["on", "off"]
+    assert hass.states.get(RELEASE).state == "off"
+
+
+@pytest.mark.parametrize(
+    ("nfc_id", "name", "status", "reason"),
+    [
+        ("04BBBB", "Alex Jones", "ACTIVE", "not_allowed"),
+        ("04FFFF", "", "", "not_allowed"),
+        # Selected, but the user is no longer active in UniFi Protect, or the tag was removed.
+        ("04CCCC", "Former Tenant", "DEACTIVATED", "user_not_active"),
+        ("04CCCC", "", "", "user_not_active"),
+    ],
+)
+async def test_scan_refused(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    notifications: list[ServiceCall],
+    door_events: list[Any],
+    nfc_id: str,
+    name: str,
+    status: str,
+    reason: str,
+) -> None:
+    await setup_door()
+    scan(hass, nfc_id, name, status)
+    await settle(hass)
+
+    assert relay.calls == []
+    assert notifications == []
+    assert [(event.data["type"], event.data["reason"]) for event in door_events] == [
+        ("refused", reason)
+    ]
+
+
+async def test_not_a_scan(
+    hass: HomeAssistant, setup_door: DoorFactory, relay: FakeRelay
+) -> None:
+    await setup_door()
+    # Restored at startup, coming back from unavailable, or not a scan: none release the door.
+    scan(hass, "04AAAA", "Sam Smith", restored=True)
+    await settle(hass)
+    hass.states.async_set(NFC, "unavailable")
+    scan(hass, "04AAAA", "Sam Smith")
+    await settle(hass)
+    hass.states.async_set(NFC, dt_util.utcnow().isoformat(), {"event_type": "other"})
+    await settle(hass)
+
+    assert relay.calls == []
+
+
+async def test_rescan_restarts_release(
+    hass: HomeAssistant, setup_door: DoorFactory, relay: FakeRelay
+) -> None:
+    await setup_door(release_seconds=0.3)
+    scan(hass, "04AAAA", "Sam Smith")
+    await asyncio.sleep(0.15)
+    scan(hass, "04AAAA", "Sam Smith")
+    await asyncio.sleep(0.2)
+    # 0.35 s after the first scan, but only 0.2 s after the second: still released.
+    assert relay.calls == ["on", "on"]
+    assert hass.states.get(RELEASE).state == "on"
+    await settle(hass)
+    assert relay.calls == ["on", "on", "off"]
+
+
+async def test_zwave_release_confirmed(
+    hass: HomeAssistant, setup_door: DoorFactory, relay: FakeRelay
+) -> None:
+    make_zwave_relay(hass)
+    await setup_door()
+    scan(hass, "04AAAA", "Sam Smith")
+    await settle(hass)
+
+    # Polled once, and the relay's report confirmed it's off.
+    assert relay.refreshes == 1
+    assert relay.calls == ["on", "off"]
+
+
+async def test_zwave_release_not_confirmed(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    notifications: list[ServiceCall],
+    door_events: list[Any],
+) -> None:
+    make_zwave_relay(hass)
+    await setup_door()
+    relay.reports = False
+    scan(hass, "04AAAA", "Sam Smith")
+    await settle(hass)
+
+    # Turned off after the release time, then again after each of the three failed checks.
+    assert relay.calls == ["on", "off", "off", "off", "off"]
+    assert relay.refreshes == 3
+    assert [event.data["type"] for event in door_events] == ["released", "release_failed"]
+    critical = notifications[-1]
+    assert critical.data["message"] == (
+        "The door release didn't confirm it turned off. Check the door."
+    )
+    assert critical.data["data"]["push"]["sound"]["critical"] == 1
+
+
+async def test_no_nfc_entity(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    er.async_get(hass).async_remove(NFC)
+    await setup_door()
+    assert "has no NFC event entity" in caplog.text
+
+
+async def test_unload_during_release_turns_off(
+    hass: HomeAssistant, setup_door: DoorFactory, relay: FakeRelay
+) -> None:
+    entry = await setup_door(release_seconds=10)
+    scan(hass, "04AAAA", "Sam Smith")
+    await asyncio.sleep(0.05)
+    assert hass.states.get(RELEASE).state == "on"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hass.states.get(RELEASE).state == "off"
+
+
+# The card's actions.
+
+
+async def test_release_door_action(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    notifications: list[ServiceCall],
+    door_events: list[Any],
+    hass_admin_user: MockUser,
+) -> None:
+    await setup_door()
+    await hass.services.async_call(
+        DOMAIN,
+        "release_door",
+        {"camera_entity_id": CAMERA},
+        blocking=True,
+        context=Context(user_id=hass_admin_user.id),
+    )
+    # Returns once released; the release ends in the background.
+    assert hass.states.get(RELEASE).state == "on"
+    await settle(hass)
+    assert relay.calls == ["on", "off"]
+    assert door_events[0].data["method"] == "action"
+    assert door_events[0].data["name"] == hass_admin_user.name
+    # Only NFC releases notify.
+    assert notifications == []
+
+
+async def test_end_door_release_action(
+    hass: HomeAssistant, setup_door: DoorFactory, relay: FakeRelay
+) -> None:
+    await setup_door(release_seconds=10)
+    await hass.services.async_call(
+        DOMAIN, "release_door", {"camera_entity_id": CAMERA}, blocking=True
+    )
+    await hass.services.async_call(
+        DOMAIN, "end_door_release", {"camera_entity_id": CAMERA}, blocking=True
+    )
+    assert hass.states.get(RELEASE).state == "off"
+    await settle(hass)
+    # The release time's turn-off was cancelled.
+    assert relay.calls == ["on", "off"]
+
+
+async def test_action_door_not_configured(
+    hass: HomeAssistant, setup_door: DoorFactory
+) -> None:
+    await setup_door()
+    with pytest.raises(ServiceValidationError) as err:
+        await hass.services.async_call(
+            DOMAIN, "release_door", {"camera_entity_id": "camera.other"}, blocking=True
+        )
+    # The card falls back to switching the door release itself on this.
+    assert err.value.translation_key == "door_not_configured"
+
+
+async def test_action_needs_control_of_release(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    hass_read_only_user: MockUser,
+) -> None:
+    await setup_door()
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            "release_door",
+            {"camera_entity_id": CAMERA},
+            blocking=True,
+            context=Context(user_id=hass_read_only_user.id),
+        )
+    assert relay.calls == []

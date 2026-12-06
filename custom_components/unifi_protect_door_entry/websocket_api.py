@@ -73,7 +73,7 @@ async def ws_webrtc_bootstrap(
             msg_id, ERR_NOT_LOADED, "The UniFi Protect Door Entry integration isn't set up"
         )
         return
-    sessions: WebrtcSessions = entries[0].runtime_data
+    sessions: WebrtcSessions = entries[0].runtime_data.sessions
 
     try:
         camera = async_get_protect_camera(hass, entity_id)

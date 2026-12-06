@@ -54,7 +54,8 @@ const DEBUG_DATACHANNELS = false;
 const TRACE_DATACHANNELS = false;
 const IDLE_TIMEOUT = 120000;
 const DOORBELL_CHIME_WINDOW_MS = 30000;
-const WS_TYPE_WEBRTC_BOOTSTRAP = "unifi_protect_door_entry/webrtc/bootstrap";
+const INTEGRATION_DOMAIN = "unifi_protect_door_entry";
+const WS_TYPE_WEBRTC_BOOTSTRAP = `${INTEGRATION_DOMAIN}/webrtc/bootstrap`;
 const PACKAGE_CAMERA_POSITIONS = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
 const PACKAGE_CAMERA_DEFAULT_POSITION = 'bottom-right';
 
@@ -1546,11 +1547,34 @@ class UnifiProtectDoorEntryCard extends LitElement {
     // NOTE: There is no need to call requestUpdate() because of the resulting HASS state change.
   }
 
-  setDoorRelease(locked) {
+  async setDoorRelease(locked) {
     // Clear any existing auto-reset timer. 
     if (this.uiStateholder.doorReleaseResetTimeout) {
       window.clearTimeout(this.uiStateholder.doorReleaseResetTimeout);
       this.uiStateholder.doorReleaseResetTimeout = null;
+    }
+
+    // If a door is set up for this doorbell in the integration, it releases the door: with the
+    // door's release time, its checks that the release turned off, and its notifications.
+    if (this.configStateholder.doorManagedByIntegration !== false) {
+      try {
+        await this.hass.callService(
+          INTEGRATION_DOMAIN,
+          locked ? "release_door" : "end_door_release",
+          { camera_entity_id: this._config.camera_entity_id },
+          undefined,
+          false,
+        );
+        this.configStateholder.doorManagedByIntegration = true;
+        return;
+      } catch (error) {
+        if (error?.translation_key !== "door_not_configured") {
+          this.logToHomeAssistant('warning', `Door release failed: ${error?.message ?? error}`);
+          return;
+        }
+        // No door set up for this doorbell: switch the door release directly, as below.
+        this.configStateholder.doorManagedByIntegration = false;
+      }
     }
 
     // Ask HA to set the entity state.
@@ -2201,6 +2225,8 @@ class ConfigStateholder {
   doorbellEventEntity;
   doorReleaseEntity;
   doorReleaseAutoResetTimeout = 5000;
+  // Whether the integration has a door set up for this doorbell: null until the first release.
+  doorManagedByIntegration = null;
   hookAutoHangupTimeout = 300000;
   microphoneGain = 0.5;
 

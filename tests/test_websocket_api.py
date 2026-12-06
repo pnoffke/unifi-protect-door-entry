@@ -80,7 +80,7 @@ async def test_handshake(
 
     # Closing finishes on a background task.
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert not door_entry.runtime_data._clients
+    assert not door_entry.runtime_data.sessions._clients
 
 
 async def test_unload_closes_open_sessions(
@@ -103,7 +103,7 @@ async def test_unload_closes_open_sessions(
         )
         assert (await client.receive_json())["success"]
         # Home Assistant removes runtime_data when the entry unloads.
-        sessions = door_entry.runtime_data
+        sessions = door_entry.runtime_data.sessions
         assert sessions._clients
 
         assert await hass.config_entries.async_unload(door_entry.entry_id)
@@ -173,7 +173,7 @@ async def test_console_unreachable(
         result = await client.receive_json()
     assert not result["success"]
     assert result["error"]["code"] == "connection_failed"
-    assert not door_entry.runtime_data._clients
+    assert not door_entry.runtime_data.sessions._clients
 
 
 async def test_requires_read_permission(

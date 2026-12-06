@@ -17,7 +17,7 @@ from yarl import URL
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -29,6 +29,13 @@ pytest_plugins = "pytest_homeassistant_custom_component"
 CAMERA_MAC = "AABBCCDDEEFF"
 CAMERA_ID = "camera-id-1"
 SESSION_TOKEN = "session-token"
+
+# NFC tags registered on the fake console: (nfc_id, user's name, user status).
+NFC_TAGS = [
+    ("04AAAA", "Sam Smith", "ACTIVE"),
+    ("04BBBB", "Alex Jones", "ACTIVE"),
+    ("04CCCC", "Former Tenant", "DEACTIVATED"),
+]
 
 
 @pytest.fixture(autouse=True)
@@ -109,8 +116,18 @@ def make_camera(console_url: str = "https://192.0.2.1") -> SimpleNamespace:
         api=api,
         channels=[SimpleNamespace(id=0, width=1600, height=1200)],
     )
+    keyrings = [
+        SimpleNamespace(registry_type="nfc", registry_id=nfc_id, ulp_user=f"ulp-{nfc_id}")
+        for nfc_id, _, _ in NFC_TAGS
+    ]
+    users = {
+        f"ulp-{nfc_id}": SimpleNamespace(full_name=name, status=status)
+        for nfc_id, name, status in NFC_TAGS
+    }
     api.bootstrap = SimpleNamespace(
-        get_device_from_mac=lambda mac: camera if mac == CAMERA_MAC else None
+        get_device_from_mac=lambda mac: camera if mac == CAMERA_MAC else None,
+        keyrings=SimpleNamespace(as_list=lambda: list(keyrings)),
+        ulp_users=SimpleNamespace(by_ulp_id=users.get),
     )
     return camera
 
@@ -130,10 +147,33 @@ async def protect_camera(hass: HomeAssistant) -> AsyncGenerator[tuple[str, Simpl
 
         camera = make_camera()
         ufp_entry.runtime_data = SimpleNamespace(api=camera.api)
-        entity = er.async_get(hass).async_get_or_create(
-            "camera", "unifiprotect", f"{CAMERA_MAC}_channel0", config_entry=ufp_entry
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=ufp_entry.entry_id,
+            connections={(dr.CONNECTION_NETWORK_MAC, CAMERA_MAC)},
+            name="Front Doorbell ",
+        )
+        registry = er.async_get(hass)
+        entity = registry.async_get_or_create(
+            "camera",
+            "unifiprotect",
+            f"{CAMERA_MAC}_channel0",
+            config_entry=ufp_entry,
+            device_id=device.id,
+            suggested_object_id="front_doorbell",
+        )
+        registry.async_get_or_create(
+            "event",
+            "unifiprotect",
+            f"{CAMERA_MAC}_nfc",
+            config_entry=ufp_entry,
+            device_id=device.id,
+            translation_key="nfc",
+            suggested_object_id="front_doorbell_nfc",
         )
         yield entity.entity_id, camera
+        # Unload while unifiprotect's unload is still patched: it can't stop the fake client.
+        if ufp_entry.state is ConfigEntryState.LOADED:
+            await hass.config_entries.async_unload(ufp_entry.entry_id)
 
 
 @pytest.fixture
