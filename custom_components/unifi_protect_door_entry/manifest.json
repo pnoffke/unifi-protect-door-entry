@@ -1,6 +1,7 @@
 {
   "domain": "unifi_protect_door_entry",
   "name": "UniFi Protect Door Entry",
+  "categories": ["security_safety.doorbells_intercoms"],
   "codeowners": ["@pnoffke"],
   "config_flow": true,
   "dependencies": ["frontend", "http", "unifiprotect", "websocket_api"],
