@@ -4,8 +4,9 @@ Each browser (a wall tablet, a phone's Companion app, a desktop browser) has its
 in the card's settings dialog and saved here under an id the card keeps in the browser:
 
 - show_package_camera, package_camera_position
-- chime: none, a chime built into the card, one of the doorbell's UniFi Protect ringtones, or a
-  sound file in config/www
+- chime: one of the console's UniFi Protect ringtones (or none), how many times it plays, and its
+  volume, as a UniFi Chime has for each doorbell. A device without one starts with a paired UniFi
+  Chime's ringtone and repeat count (see default_chime)
 - idle_timeout (seconds, 0 for never) and idle_return_path: where to go when left idle
 - auto_wake, wake_on_motion: wake the device and open the card when the doorbell rings, or detects
   motion (Android Companion app devices only: see companion.py)
@@ -47,11 +48,9 @@ from .companion import (
     async_wake,
 )
 from .const import (
-    BUILTIN_CHIMES,
-    CHIME_BUILTIN,
-    CHIME_FILE,
-    CHIME_NONE,
-    CHIME_RINGTONE,
+    CHIME_DEFAULT_VOLUME,
+    CHIME_REPEAT_MAX,
+    CHIME_REPEAT_MIN,
     COMPANION_SENSOR_DND,
     COMPANION_SENSOR_INTERACTIVE,
     COMPANION_SENSOR_POWER_SAVE,
@@ -63,7 +62,7 @@ from .const import (
     PACKAGE_CAMERA_POSITIONS,
     UNIFIPROTECT_DOMAIN,
 )
-from .protect import async_get_event_entity_id
+from .protect import ChimeRing, async_get_event_entity_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,21 +76,45 @@ def _path(value: Any) -> str:
     return value
 
 
-def _chime(value: Any) -> dict[str, str]:
-    chime = vol.Schema(
-        {
-            vol.Required("type"): vol.In([CHIME_NONE, CHIME_BUILTIN, CHIME_RINGTONE, CHIME_FILE]),
-            vol.Optional("id", default=""): str,
-            vol.Optional("name", default=""): str,
-        }
-    )(value)
-    if chime["type"] == CHIME_BUILTIN and chime["id"] not in BUILTIN_CHIMES:
-        raise vol.Invalid("unknown built-in chime")
-    if chime["type"] == CHIME_RINGTONE and not chime["id"].isalnum():
+def _ringtone_id(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not value.isalnum():
         raise vol.Invalid("invalid ringtone id")
-    if chime["type"] == CHIME_FILE:
-        chime["id"] = _path(chime["id"])
-    return chime
+    return value
+
+
+CHIME_SCHEMA = vol.Schema(
+    {
+        # None: no chime.
+        vol.Optional("ringtone_id", default=None): _ringtone_id,
+        vol.Optional("repeat_times", default=CHIME_REPEAT_MIN): vol.All(
+            vol.Coerce(int), vol.Range(min=CHIME_REPEAT_MIN, max=CHIME_REPEAT_MAX)
+        ),
+        vol.Optional("volume", default=CHIME_DEFAULT_VOLUME): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=100)
+        ),
+    },
+    extra=vol.REMOVE_EXTRA,
+)
+
+
+def _chime(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict) and "type" in value:
+        # Saved before 0.4.0: a ringtone, a built-in chime or a sound file. Only ringtones are kept.
+        ringtone = value.get("type") == "ringtone" and str(value.get("id", "")).isalnum()
+        value = {"ringtone_id": value["id"] if ringtone else None}
+    return CHIME_SCHEMA(value)
+
+
+def default_chime(rings: list[ChimeRing]) -> dict[str, Any]:
+    """A new device's chime: as the first UniFi Chime paired with the doorbell rings for it."""
+
+    if not rings:
+        return CHIME_SCHEMA({})
+    return CHIME_SCHEMA(
+        {"ringtone_id": rings[0].ringtone_id, "repeat_times": rings[0].repeat_times}
+    )
 
 
 SETTINGS_SCHEMA = vol.Schema(
@@ -100,7 +123,7 @@ SETTINGS_SCHEMA = vol.Schema(
         vol.Optional("package_camera_position", default="bottom-right"): vol.In(
             PACKAGE_CAMERA_POSITIONS
         ),
-        vol.Optional("chime", default={"type": CHIME_NONE}): _chime,
+        vol.Optional("chime", default=lambda: CHIME_SCHEMA({})): _chime,
         vol.Optional("idle_timeout", default=120): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=3600)
         ),
@@ -140,6 +163,12 @@ class DeviceSettings:
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
         self._devices = data.get("devices", {})
+        for settings in self._devices.values():
+            # Chimes saved before 0.4.0 (see _chime).
+            try:
+                settings["chime"] = _chime(settings.get("chime", {}))
+            except vol.Invalid:
+                settings["chime"] = CHIME_SCHEMA({})
         self._async_listen()
 
     @callback

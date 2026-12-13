@@ -59,13 +59,14 @@ import {
   playChime,
   preloadChime,
   saveDeviceSettings,
+  stopChime,
 } from "./settings.js";
 
 // Data channel logging in the browser console: set true when debugging the handshake.
 const DEBUG_DATACHANNELS = false;
 const TRACE_DATACHANNELS = false;
 const DOORBELL_CHIME_WINDOW_MS = 30000;
-// How long a ring's chime waits for this device's settings to load, before using the card's options.
+// How long a ring's chime waits for this device's settings to load, before using the defaults.
 const DEVICE_SETTINGS_WAIT_MS = 3000;
 const WS_TYPE_WEBRTC_BOOTSTRAP = `${INTEGRATION_DOMAIN}/webrtc/bootstrap`;
 
@@ -237,11 +238,11 @@ class UnifiProtectDoorEntryCard extends LitElement {
   }
 
   /**
-   * This device's settings (see settings.js): as saved in Home Assistant, or until they are, from the
-   * card's YAML options.
+   * This device's settings (see settings.js): as saved in Home Assistant, or until they are, the
+   * card's YAML options with the doorbell's UniFi Chime's ringtone.
    */
   getSettings() {
-    return this._deviceSettings || legacySettings(this._config);
+    return this._deviceSettings || legacySettings(this._config, this._defaultChime);
   }
 
   /** Load this device's settings from Home Assistant, once. */
@@ -255,8 +256,9 @@ class UnifiProtectDoorEntryCard extends LitElement {
       return;
     }
     // Settles once the settings are loaded, or failed to: see deviceSettingsReady.
-    this._deviceSettingsLoading = loadDeviceSettings(this.hass, this._deviceKey)
-      .then(settings => {
+    this._deviceSettingsLoading = loadDeviceSettings(this.hass, this._deviceKey, this._config.camera_entity_id)
+      .then(({ settings, defaultChime }) => {
+        this._defaultChime = defaultChime;
         if (settings) {
           this._deviceSettings = settings;
           this.deviceSettingsChanged();
@@ -275,7 +277,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
   /**
    * Resolves once this device's settings have loaded (or failed to), or after DEVICE_SETTINGS_WAIT_MS.
    * A dashboard opened just after a ring checks for the ring straight away, before the settings
-   * have come back from Home Assistant: without waiting, it chimed with the card's options.
+   * have come back from Home Assistant: without waiting, it chimed with the defaults.
    */
   deviceSettingsReady() {
     if (!this._deviceSettingsLoading || this._deviceSettings) {
@@ -1585,6 +1587,8 @@ class UnifiProtectDoorEntryCard extends LitElement {
       this.configureRemoteVideoAndAudio(false, false);
     }
     else {
+      // Answering stops the chime, and any repeats still to come.
+      stopChime();
       this.uiStateholder.hookState = HOOK_STATE.OFF;
       this.webrtcStateholder.remoteAudioUserMuted = false;
       this.webrtcStateholder.remoteAudioEchoMuted = false;
@@ -2610,8 +2614,8 @@ const EDITOR_SCHEMA = [
 /**
  * Visual editor for the card. The package camera, chime, idle page and waking are set on each device,
  * with the settings button on the card. The card's old options for those (show_package_camera,
- * package_camera_position, doorbell_sound_url, idle_return_path) are kept if present: they're used on
- * devices whose settings haven't been saved yet.
+ * package_camera_position, idle_return_path) are kept if present: they're used on devices whose
+ * settings haven't been saved yet. (doorbell_sound_url is kept too, but no longer used.)
  */
 class UnifiProtectDoorEntryEditor extends LitElement {
 

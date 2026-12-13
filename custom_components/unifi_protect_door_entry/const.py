@@ -96,12 +96,10 @@ DEVICES_STORAGE_KEY: Final = f"{DOMAIN}.devices"
 DEVICES_STORAGE_VERSION: Final = 1
 
 PACKAGE_CAMERA_POSITIONS: Final = ("top-left", "top-right", "bottom-left", "bottom-right")
-CHIME_NONE: Final = "none"
-CHIME_BUILTIN: Final = "builtin"
-CHIME_RINGTONE: Final = "ringtone"
-CHIME_FILE: Final = "file"
-BUILTIN_CHIMES: Final = ("ding_dong", "westminster", "triple")
-SOUND_FILE_EXTENSIONS: Final = (".mp3", ".wav", ".ogg", ".m4a", ".aac")
+# A device's chime: how many times its ringtone plays (as UniFi Chimes allow) and its volume (%).
+CHIME_REPEAT_MIN: Final = 1
+CHIME_REPEAT_MAX: Final = 6
+CHIME_DEFAULT_VOLUME: Final = 100
 
 # The doorbell's UniFi Protect ringtones, served to the card.
 RINGTONE_URL: Final = f"/api/{DOMAIN}/ringtone/{{entity_id}}/{{ringtone_id}}"

@@ -22,8 +22,8 @@ UniFi Protect app does, so video starts quickly and talking to a visitor feels l
   as a dashboard toggle or an automation, is ended and checked the same way
 - Works with a relay's own auto turn-off timer, or times the release itself
 - Settings for each device, made on the card itself: the package camera (G4 Doorbell Pro) as a
-  picture-in-picture view, a chime (the doorbell's own UniFi Protect ringtones, built-in chimes or
-  your sound files), and the dashboard to return to when left idle
+  picture-in-picture view, a chime (one of UniFi Protect's ringtones, repeated and at a volume of
+  your choice, as a UniFi Chime has), and the dashboard to return to when left idle
 - Wakes Android wall tablets and phones and opens the card when someone rings (or on motion), with
   a check that the device is set up for it
 - Optional live preview when motion is detected
@@ -106,8 +106,12 @@ browser, tablet and phone has its own, saved in Home Assistant:
 
 - **Package camera:** show the G4 Doorbell Pro's package camera as picture-in-picture, and in which
   corner.
-- **Chime:** what to play when someone rings: one of the doorbell's ringtones from UniFi Protect, a
-  built-in chime, a sound file in your `config/www` folder, or nothing. **Play** tries it.
+- **Chime:** what to play when someone rings, as a UniFi Chime has: one of UniFi Protect's
+  ringtones (or none), how many times it plays (once to 6 times), and its volume. **Play** tries
+  it. Answering stops it. The dialog also shows how your UniFi Chimes ring for the doorbell, and a
+  device starts with the same ringtone and repeat count as the first of them, at 100%. The volume
+  is a share of the device's media volume: a web page can't play louder than that, or change it.
+  iOS ignores it.
 - **When idle:** after how many seconds without a tap to go to another page (0 for never), and
   which page.
 - **Waking** (the Home Assistant Companion app on Android): choose which Companion app device this
@@ -121,9 +125,11 @@ Power save sensors are checked too if they're on. The first time the device is w
 for the **Display over other apps** permission: allow it.
 
 Devices whose settings haven't been saved yet use the card's older options, if it has them:
-`show_package_camera`, `package_camera_position`, `doorbell_sound_url` and `idle_return_path`
-(a path, or a map from [browser_mod](https://github.com/thomasloven/hass-browser_mod) browser ID to
-path). Once every device has saved its settings, you can remove them.
+`show_package_camera`, `package_camera_position` and `idle_return_path` (a path, or a map from
+[browser_mod](https://github.com/thomasloven/hass-browser_mod) browser ID to path). Once every
+device has saved its settings, you can remove them. The `doorbell_sound_url` option is no longer
+used: the chime is always a UniFi Protect ringtone. Built-in chimes and sound files chosen in 0.3
+become no chime; choose a ringtone again.
 
 ### The door release
 

@@ -9,6 +9,8 @@ This relies on internals of the core unifiprotect integration and the uiprotect 
   webrtc_client.py to open the signalling websocket with the integration's session)
 - ``api.api_request("ringtones")`` lists the console's ringtones, and ``api.api_request_raw(
   "ringtones/<id>")`` returns one as an MP3, for the card's chime
+- ``api.bootstrap.chimes``: the UniFi Chimes, with each paired doorbell's ringtone and repeat count
+  in ``ring_settings``, as a new device's chime
 - ``api.bootstrap.keyrings`` and ``ulp_users``: the NFC tags and users registered on the console,
   listed when setting up a door (a scan is checked using the NFC or fingerprint event entity's
   public attributes instead). ``api.api_request_list("keyrings")`` and ``("ulp-users")``, and
@@ -277,6 +279,37 @@ async def async_ringtone_audio(api: Any, ringtone_id: str) -> bytes:
     if not audio:
         raise DoorEntryError(ERR_PROTECT_UNAVAILABLE, "UniFi Protect returned no ringtone")
     return bytes(audio)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ChimeRing:
+    """How a UniFi Chime rings for a doorbell."""
+
+    chime_name: str
+    ringtone_id: str
+    repeat_times: int
+
+
+def chime_rings(api: Any, camera_id: str) -> list[ChimeRing]:
+    """How each UniFi Chime paired with the camera rings for it. Empty if that can't be read."""
+
+    rings = []
+    try:
+        chimes = list(api.bootstrap.chimes.values())
+        for chime in chimes:
+            for setting in chime.ring_settings or ():
+                if setting.camera_id == camera_id and setting.ringtone_id:
+                    rings.append(
+                        ChimeRing(
+                            chime_name=chime.name or chime.id,
+                            ringtone_id=setting.ringtone_id,
+                            repeat_times=int(setting.repeat_times),
+                        )
+                    )
+    except (AttributeError, TypeError, ValueError) as err:
+        _LOGGER.debug("Can't read UniFi Protect's chimes: %s", err)
+        return []
+    return sorted(rings, key=lambda ring: ring.chime_name.casefold())
 
 
 def camera_details(camera: Camera) -> dict[str, Any]:

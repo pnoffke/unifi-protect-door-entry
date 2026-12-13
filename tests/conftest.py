@@ -172,7 +172,23 @@ def make_camera(console_url: str = "https://192.0.2.1") -> SimpleNamespace:
         f"ulp-{nfc_id}": SimpleNamespace(ulp_id=f"ulp-{nfc_id}", full_name=name, status=status)
         for nfc_id, name, status in NFC_TAGS
     }
+    # UniFi Chimes: one rings for this doorbell, another for a different one.
+    chimes = {
+        "chime-1": SimpleNamespace(
+            id="chime-1",
+            name="Hall Chime",
+            ring_settings=[
+                SimpleNamespace(
+                    camera_id=CAMERA_ID, ringtone_id="bbbb2222", repeat_times=2, volume=80
+                ),
+                SimpleNamespace(
+                    camera_id="other-camera", ringtone_id="aaaa1111", repeat_times=1, volume=100
+                ),
+            ],
+        ),
+    }
     api.bootstrap = SimpleNamespace(
+        chimes=chimes,
         get_device_from_mac=lambda mac: camera if mac == CAMERA_MAC else None,
         keyrings=SimpleNamespace(as_list=lambda: list(keyrings)),
         ulp_users=SimpleNamespace(by_ulp_id=users.get, as_list=lambda: list(users.values())),

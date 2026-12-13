@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Generator
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -11,6 +10,7 @@ import pytest
 
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from pytest_homeassistant_custom_component.common import (
@@ -91,7 +91,10 @@ async def test_save_and_get(
     hass: HomeAssistant, door_entry: MockConfigEntry, hass_ws_client: Any
 ) -> None:
     result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/get", device_key=DEVICE_KEY)
-    assert result["result"] == {"settings": None}
+    assert result["result"] == {
+        "settings": None,
+        "default_chime": {"ringtone_id": None, "repeat_times": 1, "volume": 100},
+    }
 
     result = await ws(
         hass_ws_client,
@@ -101,7 +104,7 @@ async def test_save_and_get(
         settings={
             "show_package_camera": True,
             "package_camera_position": "top-left",
-            "chime": {"type": "ringtone", "id": "bbbb2222", "name": "45PH doorbell chime"},
+            "chime": {"ringtone_id": "bbbb2222", "repeat_times": 3, "volume": 40},
             "idle_timeout": 300,
             "idle_return_path": "/ground-floor",
             "camera_entity_id": CAMERA,
@@ -110,7 +113,7 @@ async def test_save_and_get(
     )
     assert result["success"], result
     saved = result["result"]["settings"]
-    assert saved["chime"] == {"type": "ringtone", "id": "bbbb2222", "name": "45PH doorbell chime"}
+    assert saved["chime"] == {"ringtone_id": "bbbb2222", "repeat_times": 3, "volume": 40}
     assert saved["idle_timeout"] == 300
     assert saved["auto_wake"] is False
     assert "unknown" not in saved
@@ -119,14 +122,110 @@ async def test_save_and_get(
     assert result["result"]["settings"] == saved
 
 
+async def test_default_chime(
+    hass: HomeAssistant, door_entry: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    # A device without settings chimes as the doorbell's UniFi Chime rings, at full volume.
+    result = await ws(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/device/get",
+        device_key=DEVICE_KEY,
+        camera_entity_id=CAMERA,
+    )
+    assert result["result"] == {
+        "settings": None,
+        "default_chime": {"ringtone_id": "bbbb2222", "repeat_times": 2, "volume": 100},
+    }
+
+    # Saved without a chime: no chime.
+    result = await ws(
+        hass_ws_client, hass, type=f"{DOMAIN}/device/save", device_key=DEVICE_KEY, settings={}
+    )
+    assert result["result"]["settings"]["chime"] == {
+        "ringtone_id": None,
+        "repeat_times": 1,
+        "volume": 100,
+    }
+
+
+async def test_default_chime_needs_camera_access(
+    hass: HomeAssistant,
+    door_entry: MockConfigEntry,
+    hass_ws_client: Any,
+    hass_admin_user: MockUser,
+) -> None:
+    hass_admin_user.groups = []
+    hass_admin_user.mock_policy({"entities": {"entity_ids": {"camera.other": True}}})
+    result = await ws(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/device/get",
+        device_key=DEVICE_KEY,
+        camera_entity_id=CAMERA,
+    )
+    assert result["error"]["code"] == "unauthorized"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ({"type": "ringtone", "id": "bbbb2222", "name": "Traditional"}, "bbbb2222"),
+        ({"type": "builtin", "id": "westminster", "name": ""}, None),
+        ({"type": "file", "id": "/local/doorbell.mp3", "name": ""}, None),
+        ({"type": "none", "id": "", "name": ""}, None),
+    ],
+)
+async def test_chime_from_0_3(
+    hass: HomeAssistant,
+    protect_camera: Any,
+    hass_storage: dict[str, Any],
+    hass_ws_client: Any,
+    old: dict[str, str],
+    new: str | None,
+) -> None:
+    """Chimes saved by 0.3: only UniFi Protect ringtones are kept, played once at full volume."""
+    hass_storage[f"{DOMAIN}.devices"] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": f"{DOMAIN}.devices",
+        "data": {"devices": {DEVICE_KEY: {"idle_timeout": 60, "chime": old}}},
+    }
+    assert await async_setup_component(hass, "http", {})
+    entry = MockConfigEntry(domain=DOMAIN, data={}, title="UniFi Protect Door Entry")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+
+    result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/get", device_key=DEVICE_KEY)
+    assert result["result"]["settings"]["chime"] == {
+        "ringtone_id": new,
+        "repeat_times": 1,
+        "volume": 100,
+    }
+    assert result["result"]["settings"]["idle_timeout"] == 60
+
+    # The old form is also accepted when saving, from a card that hasn't reloaded yet.
+    result = await ws(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/device/save",
+        device_key=DEVICE_KEY,
+        settings={"chime": old},
+    )
+    assert result["result"]["settings"]["chime"]["ringtone_id"] == new
+
+
 @pytest.mark.parametrize(
     "settings",
     [
         {"idle_return_path": "https://example.com"},
         {"idle_timeout": -1},
         {"package_camera_position": "middle"},
-        {"chime": {"type": "builtin", "id": "unknown"}},
-        {"chime": {"type": "file", "id": "//elsewhere/sound.mp3"}},
+        {"chime": {"ringtone_id": "../ringtones"}},
+        {"chime": {"ringtone_id": "bbbb2222", "repeat_times": 0}},
+        {"chime": {"ringtone_id": "bbbb2222", "repeat_times": 7}},
+        {"chime": {"ringtone_id": "bbbb2222", "volume": 101}},
+        {"chime": {"ringtone_id": "bbbb2222", "volume": -1}},
     ],
 )
 async def test_save_invalid(
@@ -165,13 +264,6 @@ async def test_save_needs_camera_access(
 async def test_options(
     hass: HomeAssistant, door_entry: MockConfigEntry, hass_ws_client: Any
 ) -> None:
-    www = Path(hass.config.path("www"))
-    (www / "sounds").mkdir(parents=True)
-    (www / "doorbell.mp3").write_bytes(b"x")
-    (www / "sounds" / "bell.WAV").write_bytes(b"x")
-    (www / "card.js").write_bytes(b"x")
-    (www / "community").mkdir()
-    (www / "community" / "card.mp3").write_bytes(b"x")
     panel = add_companion_device(hass, "Panel 0")
     phone = add_companion_device(hass, "Sam's iPhone", "iOS")
 
@@ -181,7 +273,9 @@ async def test_options(
             {"id": "aaaa1111", "name": "Default"},
             {"id": "bbbb2222", "name": "45PH doorbell chime"},
         ],
-        "sound_files": ["/local/doorbell.mp3", "/local/sounds/bell.WAV"],
+        # Only the UniFi Chimes ringing for this doorbell.
+        "chimes": [{"name": "Hall Chime", "ringtone_id": "bbbb2222", "repeat_times": 2}],
+        "default_chime": {"ringtone_id": "bbbb2222", "repeat_times": 2, "volume": 100},
         "companion_devices": [
             {"id": panel, "name": "Panel 0", "android": True},
             {"id": phone, "name": "Sam's iPhone", "android": False},

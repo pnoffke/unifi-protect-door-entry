@@ -25,11 +25,10 @@ const PACKAGE_CAMERA_POSITION_LABELS = {
 };
 export const DEFAULT_IDLE_TIMEOUT_SECONDS = 120;
 
-const BUILTIN_CHIMES = {
-  ding_dong: 'Ding dong',
-  westminster: 'Westminster',
-  triple: 'Triple ding',
-};
+// A chime: one of UniFi Protect's ringtones (or none), played 1 to 6 times (as UniFi Chimes allow),
+// at a volume in percent of the device's media volume.
+export const CHIME_REPEAT_MAX = 6;
+export const NO_CHIME = { ringtone_id: null, repeat_times: 1, volume: 100 };
 
 const DEVICE_KEY_STORAGE = 'unifi-protect-door-entry-device-key';
 
@@ -67,9 +66,17 @@ export function companionApp() {
   return null;
 }
 
-export async function loadDeviceSettings(hass, deviceKey) {
-  const result = await hass.callWS({ type: WS_TYPE_DEVICE_GET, device_key: deviceKey });
-  return result.settings;
+/**
+ * This device's settings (null if it has none yet), and the chime to use until it has: as the
+ * doorbell's UniFi Chime rings.
+ */
+export async function loadDeviceSettings(hass, deviceKey, cameraEntityId) {
+  const result = await hass.callWS({
+    type: WS_TYPE_DEVICE_GET,
+    device_key: deviceKey,
+    ...(cameraEntityId ? { camera_entity_id: cameraEntityId } : {}),
+  });
+  return { settings: result.settings, defaultChime: result.default_chime || null };
 }
 
 export async function saveDeviceSettings(hass, deviceKey, settings) {
@@ -78,19 +85,17 @@ export async function saveDeviceSettings(hass, deviceKey, settings) {
 }
 
 /**
- * The settings from the card's YAML options, used on devices that have no settings saved yet: the
- * options the card had before per-device settings (show_package_camera, package_camera_position,
- * doorbell_sound_url, idle_return_path).
+ * The settings for a device that has none saved yet: the card's YAML options from before
+ * per-device settings (show_package_camera, package_camera_position, idle_return_path), and the
+ * doorbell's UniFi Chime's ringtone.
  */
-export function legacySettings(config) {
+export function legacySettings(config, defaultChime) {
   config = config || {};
   return {
     show_package_camera: !!config.show_package_camera,
     package_camera_position: PACKAGE_CAMERA_POSITIONS.includes(config.package_camera_position)
       ? config.package_camera_position : PACKAGE_CAMERA_DEFAULT_POSITION,
-    chime: config.doorbell_sound_url
-      ? { type: 'file', id: config.doorbell_sound_url, name: '' }
-      : { type: 'none', id: '', name: '' },
+    chime: { ...(defaultChime || NO_CHIME) },
     idle_timeout: DEFAULT_IDLE_TIMEOUT_SECONDS,
     idle_return_path: legacyIdleReturnPath(config.idle_return_path),
     auto_wake: false,
@@ -122,7 +127,6 @@ function legacyIdleReturnPath(option) {
 
 // Chimes.
 
-let audioContext = null;
 const ringtoneUrls = new Map();
 
 function ringtoneUrl(cameraEntityId, ringtoneId) {
@@ -148,43 +152,51 @@ async function ringtoneBlobUrl(hass, cameraEntityId, ringtoneId) {
 
 /** Fetch the chime ahead of a ring, so it plays straight away. */
 export function preloadChime(hass, chime, cameraEntityId) {
-  if (chime && chime.type == 'ringtone' && chime.id && cameraEntityId) {
-    ringtoneBlobUrl(hass, cameraEntityId, chime.id).catch(() => {});
+  if (chime && chime.ringtone_id && cameraEntityId) {
+    ringtoneBlobUrl(hass, cameraEntityId, chime.ringtone_id).catch(() => {});
   }
 }
 
 let currentAudio = null;
 
 /**
- * Play a chime. Resolves once it starts; rejects if the browser won't play it (e.g. its autoplay
- * policy, before any interaction with the page) or it can't be loaded.
+ * Play a chime: its ringtone, repeat_times times, at its volume. Resolves once it starts; rejects if
+ * the browser won't play it (e.g. its autoplay policy, before any interaction with the page) or it
+ * can't be loaded.
+ *
+ * The volume is a share of the device's media volume: a web page can't play louder than that, nor
+ * change it. (iOS ignores it, and plays at the media volume.)
  */
 export async function playChime(hass, chime, cameraEntityId) {
-  if (!chime || chime.type == 'none' || !chime.type) {
+  if (!chime || !chime.ringtone_id) {
     return false;
   }
-  if (chime.type == 'builtin') {
-    await playBuiltinChime(chime.id);
-    return true;
-  }
-
-  let url;
-  if (chime.type == 'ringtone') {
-    url = await ringtoneBlobUrl(hass, cameraEntityId, chime.id);
-  }
-  else {
-    url = chime.id;
-  }
-  if (currentAudio) {
-    currentAudio.pause();
-  }
+  const url = await ringtoneBlobUrl(hass, cameraEntityId, chime.ringtone_id);
+  stopChime();
   // A standalone Audio object rather than an <audio> element, so it plays while the card is still
   // showing its "connecting" placeholder.
-  currentAudio = new Audio(url);
-  await currentAudio.play();
+  const audio = new Audio(url);
+  audio.volume = Math.max(0, Math.min(100, Number(chime.volume ?? 100))) / 100;
+  let plays = Math.max(1, Math.min(CHIME_REPEAT_MAX, Number(chime.repeat_times) || 1));
+  audio.addEventListener('ended', () => {
+    plays -= 1;
+    if (currentAudio !== audio) {
+      return;
+    }
+    if (plays > 0) {
+      audio.currentTime = 0;
+      audio.play().catch(() => { currentAudio = null; });
+    }
+    else {
+      currentAudio = null;
+    }
+  });
+  currentAudio = audio;
+  await audio.play();
   return true;
 }
 
+/** Stop the chime, including any repeats still to come. */
 export function stopChime() {
   if (currentAudio) {
     currentAudio.pause();
@@ -192,64 +204,7 @@ export function stopChime() {
   }
 }
 
-async function playBuiltinChime(id) {
-  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-  if (!AudioContextClass) {
-    throw new Error('Web Audio is not supported');
-  }
-  if (!audioContext) {
-    audioContext = new AudioContextClass();
-  }
-  if (audioContext.state != 'running') {
-    await audioContext.resume();
-  }
-  if (audioContext.state != 'running') {
-    const error = new Error('The browser blocked the chime until the page is touched');
-    error.name = 'NotAllowedError';
-    throw error;
-  }
-
-  const t = audioContext.currentTime + 0.05;
-  const E5 = 659.25, D5 = 587.33, C5 = 523.25, G4 = 392.0, C6 = 1046.5;
-  let notes;
-  if (id == 'westminster') {
-    notes = [[E5, 0], [C5, 0.5], [D5, 1.0], [G4, 1.5], [G4, 2.4], [D5, 2.9], [E5, 3.4], [C5, 3.9, 2.5]];
-  }
-  else if (id == 'triple') {
-    notes = [[C6, 0, 0.8], [C6, 0.28, 0.8], [C6, 0.56, 1.2]];
-  }
-  else {
-    notes = [[E5, 0], [C5, 0.65, 2.2]];
-  }
-  for (const [frequency, at, duration] of notes) {
-    bell(audioContext, t + at, frequency, duration || 1.6);
-  }
-}
-
-/** A bell-like note: a decaying fundamental with a couple of inharmonic overtones. */
-function bell(ctx, start, frequency, duration) {
-  for (const [ratio, level, decay] of [[1, 0.35, 1], [2.76, 0.08, 0.5], [5.4, 0.03, 0.3]]) {
-    const oscillator = ctx.createOscillator();
-    oscillator.type = 'sine';
-    oscillator.frequency.value = frequency * ratio;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.exponentialRampToValueAtTime(level, start + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration * decay);
-    oscillator.connect(gain).connect(ctx.destination);
-    oscillator.start(start);
-    oscillator.stop(start + duration);
-  }
-}
-
 // The settings dialog.
-
-function chimeValue(chime) {
-  if (!chime || !chime.type || chime.type == 'none') {
-    return 'none';
-  }
-  return `${chime.type}:${chime.id}`;
-}
 
 /**
  * The card's settings dialog for this device. Opens itself when added to the page; fires 'closed'
@@ -305,7 +260,7 @@ export class UnifiProtectDoorEntrySettings extends LitElement {
     if (!this._draft && this.settings) {
       this._draft = {
         ...this.settings,
-        chime: { ...(this.settings.chime || { type: 'none', id: '', name: '' }) },
+        chime: { ...NO_CHIME, ...(this.settings.chime || {}) },
       };
       this._lastTest = this.settings.last_wake_test || null;
     }
@@ -333,7 +288,7 @@ export class UnifiProtectDoorEntrySettings extends LitElement {
     }
     catch (err) {
       this._optionsError = err.message || String(err);
-      this._options = { ringtones: [], sound_files: [], companion_devices: [] };
+      this._options = { ringtones: [], chimes: [], companion_devices: [] };
     }
   }
 
@@ -395,13 +350,7 @@ export class UnifiProtectDoorEntrySettings extends LitElement {
 
         <section>
           <h3>Chime</h3>
-          <div class="row">
-            <select class="grow" @change=${this._chimeChanged}>
-              ${this._chimeOptions(draft.chime, options)}
-            </select>
-            <button type="button" class="secondary" ?disabled=${draft.chime.type == 'none'}
-              @click=${this._previewChime}>Play</button>
-          </div>
+          ${this._renderChime(draft.chime, options)}
         </section>
 
         <section>
@@ -442,40 +391,56 @@ export class UnifiProtectDoorEntrySettings extends LitElement {
     `;
   }
 
-  _chimeOptions(chime, options) {
-    const value = chimeValue(chime);
-    const ringtones = (options && options.ringtones) || [];
-    const files = [...((options && options.sound_files) || [])];
-    // Keep a file chosen before (e.g. with ?v=2 for cache busting) even if it's not in the list.
-    if (chime.type == 'file' && chime.id && !files.includes(chime.id)) {
-      files.unshift(chime.id);
+  /** The chime: a UniFi Protect ringtone, how many times it plays, and its volume. */
+  _renderChime(chime, options) {
+    const ringtones = [...((options && options.ringtones) || [])];
+    // The ringtone list hasn't loaded yet, or the ringtone was removed from UniFi Protect.
+    if (chime.ringtone_id && !ringtones.some(ringtone => ringtone.id == chime.ringtone_id)) {
+      ringtones.unshift({ id: chime.ringtone_id, name: options ? `${chime.ringtone_id} (not in UniFi Protect)` : '…' });
     }
-    // The ringtone list hasn't loaded yet, or the ringtone was removed.
-    if (chime.type == 'ringtone' && !ringtones.some(ringtone => ringtone.id == chime.id)) {
-      ringtones.unshift({ id: chime.id, name: chime.name || chime.id });
-    }
+    const ringtoneName = id => (ringtones.find(ringtone => ringtone.id == id) || { name: id }).name;
+    const chimes = (options && options.chimes) || [];
+    const repeats = Array.from({ length: CHIME_REPEAT_MAX }, (_, i) => i + 1);
     return html`
-      <option value="none" ?selected=${value == 'none'}>No chime</option>
-      <optgroup label="Built in">
-        ${Object.entries(BUILTIN_CHIMES).map(([id, name]) => html`
-          <option value=${`builtin:${id}`} ?selected=${value == `builtin:${id}`}>${name}</option>
-        `)}
-      </optgroup>
-      ${ringtones.length ? html`
-        <optgroup label="Doorbell ringtones">
+      <label class="field">
+        Ringtone
+        <select @change=${ev => this._setChime({ ringtone_id: ev.target.value || null })}>
+          <option value="" ?selected=${!chime.ringtone_id}>No chime</option>
           ${ringtones.map(ringtone => html`
-            <option value=${`ringtone:${ringtone.id}`} ?selected=${value == `ringtone:${ringtone.id}`}>${ringtone.name}</option>
+            <option value=${ringtone.id} ?selected=${chime.ringtone_id == ringtone.id}>${ringtone.name}</option>
           `)}
-        </optgroup>
+        </select>
+      </label>
+      ${chime.ringtone_id ? html`
+        <label class="field">
+          Repeat
+          <select @change=${ev => this._setChime({ repeat_times: parseInt(ev.target.value, 10) })}>
+            ${repeats.map(times => html`
+              <option value=${times} ?selected=${chime.repeat_times == times}>${times == 1 ? 'Once' : `${times} times`}</option>
+            `)}
+          </select>
+        </label>
+        <label class="field">
+          Volume: ${chime.volume}%
+          <div class="row">
+            <input class="grow" type="range" min="0" max="100" step="5" .value=${String(chime.volume)}
+              @input=${ev => this._setChime({ volume: parseInt(ev.target.value, 10) })}>
+            <button type="button" class="secondary" @click=${this._previewChime}>Play</button>
+          </div>
+        </label>
+        <p class="help">The volume is a share of this device's media volume.</p>
       ` : ''}
-      ${files.length ? html`
-        <optgroup label="Sound files (config/www)">
-          ${files.map(file => html`
-            <option value=${`file:${file}`} ?selected=${value == `file:${file}`}>${file.replace(/^\/local\//, '')}</option>
-          `)}
-        </optgroup>
+      ${chimes.length ? html`
+        <p class="help">
+          UniFi Protect: ${chimes.map(ring => `${ring.name} plays ${ringtoneName(ring.ringtone_id)} ${ring.repeat_times == 1 ? 'once' : `${ring.repeat_times} times`}`).join('; ')}.
+        </p>
       ` : ''}
     `;
+  }
+
+  _setChime(changes) {
+    stopChime();
+    this._set({ chime: { ...this._draft.chime, ...changes } });
   }
 
   _renderWake(draft, options) {
@@ -522,19 +487,6 @@ export class UnifiProtectDoorEntrySettings extends LitElement {
         </p>
       ` : ''}
     `;
-  }
-
-  _chimeChanged(ev) {
-    const value = ev.target.value;
-    if (value == 'none') {
-      this._set({ chime: { type: 'none', id: '', name: '' } });
-      return;
-    }
-    const separator = value.indexOf(':');
-    const type = value.slice(0, separator);
-    const id = value.slice(separator + 1);
-    const label = ev.target.selectedOptions[0] && ev.target.selectedOptions[0].textContent.trim();
-    this._set({ chime: { type, id, name: label || '' } });
   }
 
   async _previewChime() {

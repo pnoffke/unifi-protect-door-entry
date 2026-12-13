@@ -21,7 +21,8 @@ tablet's account) without exposing anything they couldn't already see.
 
 The card's settings dialog uses four more commands, for this browser's settings (see devices.py):
 
-unifi_protect_door_entry/device/get          {device_key}: its settings, or null
+unifi_protect_door_entry/device/get          {device_key, camera_entity_id?}: its settings, or
+                                             null, and the chime for a device without settings
 unifi_protect_door_entry/device/save         {device_key, settings}: save them
 unifi_protect_door_entry/device/options      {camera_entity_id}: the choices for the dialog
 unifi_protect_door_entry/device/check_wake   {device_key} (subscription): check auto-wake
@@ -31,8 +32,6 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-
-from pathlib import Path
 
 import aiohttp
 import probatio
@@ -49,20 +48,21 @@ from .const import (
     DOMAIN,
     ERR_CONNECTION_FAILED,
     ERR_NOT_LOADED,
-    SOUND_FILE_EXTENSIONS,
     WS_TYPE_DEVICE_CHECK_WAKE,
     WS_TYPE_DEVICE_GET,
     WS_TYPE_DEVICE_OPTIONS,
     WS_TYPE_DEVICE_SAVE,
     WS_TYPE_WEBRTC_BOOTSTRAP,
 )
-from .devices import DEVICE_KEY, DeviceSettings
+from .devices import DEVICE_KEY, DeviceSettings, default_chime
 from .protect import (
+    ChimeRing,
     DoorEntryError,
     async_get_protect_api,
     async_get_protect_camera,
     async_ringtones,
     camera_details,
+    chime_rings,
 )
 from .webrtc_client import WebrtcClient, WebrtcSessions
 
@@ -163,18 +163,38 @@ def _not_loaded(connection: websocket_api.ActiveConnection, msg_id: int) -> None
     {
         probatio.Required("type"): WS_TYPE_DEVICE_GET,
         probatio.Required("device_key"): DEVICE_KEY,
+        probatio.Optional("camera_entity_id"): cv.entity_id,
     }
 )
 @callback
 def ws_device_get(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """This browser's settings, or null if it has none yet."""
+    """This browser's settings, or null if it has none yet, and the chime to use until it has."""
 
     if (devices := _device_settings(hass)) is None:
         _not_loaded(connection, msg["id"])
         return
-    connection.send_result(msg["id"], {"settings": devices.get(msg["device_key"])})
+    rings: list[ChimeRing] = []
+    if camera_entity_id := msg.get("camera_entity_id"):
+        if not connection.user.permissions.check_entity(camera_entity_id, POLICY_READ):
+            raise Unauthorized(entity_id=camera_entity_id)
+        rings = _chime_rings(hass, camera_entity_id)
+    connection.send_result(
+        msg["id"],
+        {"settings": devices.get(msg["device_key"]), "default_chime": default_chime(rings)},
+    )
+
+
+@callback
+def _chime_rings(hass: HomeAssistant, camera_entity_id: str) -> list[ChimeRing]:
+    try:
+        api = async_get_protect_api(hass, camera_entity_id)
+        camera = async_get_protect_camera(hass, camera_entity_id)
+    except DoorEntryError as err:
+        _LOGGER.debug("No UniFi Chimes for %s: %s", camera_entity_id, err)
+        return []
+    return chime_rings(api, camera.id)
 
 
 @websocket_api.websocket_command(
@@ -217,7 +237,8 @@ def ws_device_save(
 async def ws_device_options(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """The choices for the settings dialog: ringtones, sound files and Companion app devices."""
+    """The choices for the settings dialog: ringtones, the UniFi Chimes' settings for the doorbell
+    (shown for reference, and a new device's chime), and Companion app devices."""
 
     camera_entity_id = msg["camera_entity_id"]
     if not connection.user.permissions.check_entity(camera_entity_id, POLICY_READ):
@@ -231,34 +252,27 @@ async def ws_device_options(
     except DoorEntryError as err:
         _LOGGER.debug("No ringtones for %s: %s", camera_entity_id, err)
         ringtones = []
+    rings = _chime_rings(hass, camera_entity_id)
 
     connection.send_result(
         msg["id"],
         {
             "ringtones": ringtones,
-            "sound_files": await hass.async_add_executor_job(_sound_files, hass.config.path("www")),
+            "chimes": [
+                {
+                    "name": ring.chime_name,
+                    "ringtone_id": ring.ringtone_id,
+                    "repeat_times": ring.repeat_times,
+                }
+                for ring in rings
+            ],
+            "default_chime": default_chime(rings),
             "companion_devices": [
                 {"id": device.device_id, "name": device.name, "android": device.android}
                 for device in async_companion_devices(hass)
             ],
         },
     )
-
-
-def _sound_files(www: str) -> list[str]:
-    """Sound files in config/www (and its folders, but not HACS's community folder), as /local URLs."""
-
-    root = Path(www)
-    if not root.is_dir():
-        return []
-    files = []
-    for path in root.rglob("*"):
-        relative = path.relative_to(root)
-        if relative.parts[0] == "community" or len(relative.parts) > 4:
-            continue
-        if path.is_file() and path.suffix.lower() in SOUND_FILE_EXTENSIONS:
-            files.append("/local/" + relative.as_posix())
-    return sorted(files, key=str.casefold)[:200]
 
 
 @websocket_api.websocket_command(
