@@ -7760,6 +7760,11 @@ customElements.define("unifi-protect-door-entry-settings", UnifiProtectDoorEntry
 const DOORBELL_CHIME_WINDOW_MS = 30000;
 // How long a ring's chime waits for this device's settings to load, before using the defaults.
 const DEVICE_SETTINGS_WAIT_MS = 3000;
+// With preview_when_motion_detected, how long the live video stays on after motion ends, after a
+// ring, and after tapping the cover to watch.
+const MOTION_PREVIEW_LINGER_MS = 15000;
+const RING_PREVIEW_MS = 60000;
+const WATCH_PREVIEW_MS = 60000;
 const WS_TYPE_WEBRTC_BOOTSTRAP = `${INTEGRATION_DOMAIN}/webrtc/bootstrap`;
 
 class UnifiProtectDoorEntryCard extends i {
@@ -7819,6 +7824,7 @@ class UnifiProtectDoorEntryCard extends i {
   disconnectedCallback() {
     super.disconnectedCallback();
     window.clearTimeout(this.uiStateholder.lastInteractionTimeout);
+    window.clearTimeout(this._videoCheckTimeout);
     window.removeEventListener('resize', this._onViewportResize);
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
 
@@ -8083,6 +8089,9 @@ class UnifiProtectDoorEntryCard extends i {
 
     const cameraName = this.getTitle();
 
+    const videoVisibility = this.getVideoVisibility(Date.now());
+    this.scheduleVideoCheck(videoVisibility.checkAt);
+
     // Determined the display attributes for the Hook button.
     let hookButtonClass = '', hookButtonIcon = '', hookButtonText = '';
     if (this.uiStateholder.hookState == HOOK_STATE.OFF) {
@@ -8135,6 +8144,12 @@ class UnifiProtectDoorEntryCard extends i {
                   ${this.isPackageCameraEnabled() ? b`
                     <video id="package-video" class="package-video ${this.getPackageCameraPosition()}" ?hidden=${!this.getPackageCameraStream()} autoplay playsinline .muted=${true}></video>
                   ` : ''}
+                  ${videoVisibility.shown ? '' : b`
+                    <div class="video-cover" @click=${() => this.watchVideo()}>
+                      <ha-icon icon="mdi:motion-sensor"></ha-icon>
+                      <span>The live video shows when someone's at the door.<br>Tap to watch now.</span>
+                    </div>
+                  `}
                 </div>
               </div>
 
@@ -8304,13 +8319,70 @@ class UnifiProtectDoorEntryCard extends i {
 
   applyStateChanges() {
 
-    //this.applyMotionStateChanges();
     this.applyDoorReleaseStateChanges();
 
     // NOTE: Doorbell state is checked earlier in render(), before the WebRTC connection is ready.
 
-    //this.applyLivestreamStateChanges();
+  }
 
+  /**
+   * Whether to show the live video. Without preview_when_motion_detected it always shows. With it,
+   * the card stays connected but covers the video until someone's at the door: while the doorbell
+   * detects motion and for a short while after, after a ring, during a call, while talking or while
+   * the door is released, or after tapping the cover to watch.
+   *
+   * Returns { shown, checkAt }: checkAt is when the answer next changes by itself, or null.
+   */
+  getVideoVisibility(now) {
+    if (!this.configStateholder.previewWhenMotionDetected) {
+      return { shown: true, checkAt: null };
+    }
+
+    const ui = this.uiStateholder;
+    if (ui.hookState == HOOK_STATE.OFF
+      || this.webrtcStateholder.localAudioEnabled
+      || ui.doorReleaseState != DOORRELEASE_STATE.LOCKED) {
+      return { shown: true, checkAt: null };
+    }
+
+    let until = ui.watchVideoUntil;
+    const ring = this.configStateholder.doorbellEventLastFired;
+    if (ring) {
+      until = Math.max(until, ring + RING_PREVIEW_MS);
+    }
+    const motionEntity = this.configStateholder.motionEntity;
+    const motion = motionEntity && this.hass.states[motionEntity.entity_id];
+    if (motion && motion.state == 'on') {
+      return { shown: true, checkAt: null };
+    }
+    if (motion && motion.state == 'off') {
+      const motionEnded = Date.parse(motion.last_changed);
+      if (!isNaN(motionEnded)) {
+        until = Math.max(until, motionEnded + MOTION_PREVIEW_LINGER_MS);
+      }
+    }
+
+    return until > now ? { shown: true, checkAt: until } : { shown: false, checkAt: null };
+  }
+
+  /** Re-render when the video's visibility changes by itself, such as when a ring's preview ends. */
+  scheduleVideoCheck(checkAt) {
+    window.clearTimeout(this._videoCheckTimeout);
+    this._videoCheckTimeout = null;
+    if (checkAt) {
+      this._videoCheckTimeout = window.setTimeout(() => {
+        this._videoCheckTimeout = null;
+        this.requestUpdate();
+      }, Math.max(0, checkAt - Date.now()) + 100);
+    }
+  }
+
+  /** Tapping the cover over the video: show it for a while. */
+  watchVideo() {
+    const now = Date.now();
+    this.uiStateholder.lastInteractionUtc = now;
+    this.uiStateholder.watchVideoUntil = now + WATCH_PREVIEW_MS;
+    this.requestUpdate();
   }
 
   applyDoorbellStateChanges() {
@@ -9838,6 +9910,25 @@ class UnifiProtectDoorEntryCard extends i {
       .package-video.bottom-left { bottom: 3%; left: 3%; }
       .package-video.bottom-right { bottom: 3%; right: 3%; }
 
+      /* Covers the video until someone's at the door (preview_when_motion_detected). */
+      .video-cover {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.75em;
+        padding: 1em;
+        box-sizing: border-box;
+        background-color: black;
+        color: rgba(255, 255, 255, 0.7);
+        text-align: center;
+        cursor: pointer;
+        --mdc-icon-size: 48px;
+      }
+
       .livestream-placeholder {
         --mdc-icon-size: 100%;
         color: gray;
@@ -10161,6 +10252,9 @@ class UiStateholder {
   doorReleaseState = DOORRELEASE_STATE.LOCKED;
   doorReleaseResetTimeout = null;
 
+  // Tapping the cover over the video shows it until this time (preview_when_motion_detected).
+  watchVideoUntil = 0;
+
 }
 
 const BINME_HEADER = 1;
@@ -10176,7 +10270,7 @@ const EDITOR_LABELS = {
   title: "Title (leave blank to use the camera name)",
   camera_entity_id: "Camera",
   door_release_entity_id: "Door release switch",
-  preview_when_motion_detected: "Show live preview when motion is detected",
+  preview_when_motion_detected: "Only show the live video when someone's at the door (motion or a ring)",
 };
 
 const EDITOR_SCHEMA = [

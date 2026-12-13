@@ -7,6 +7,9 @@ on any dashboard.
 It connects the browser straight to your UniFi Protect console over WebRTC, the same way the
 UniFi Protect app does, so video starts quickly and talking to a visitor feels like a phone call.
 
+New to it? The [user guide](docs/user-guide.md) walks you through setting it up, step by step,
+and explains every setting.
+
 > This project is not affiliated with, endorsed by or supported by Ubiquiti. UniFi and UniFi Protect
 > are trademarks of Ubiquiti Inc.
 
@@ -26,7 +29,7 @@ UniFi Protect app does, so video starts quickly and talking to a visitor feels l
   your choice, as a UniFi Chime has), and the dashboard to return to when left idle
 - Wakes Android wall tablets and phones and opens the card when someone rings (or on motion), with
   a check that the device is set up for it
-- Optional live preview when motion is detected
+- Optionally, only shows the live video when someone's at the door: on motion, a ring or a call
 - Works for non-admin users, such as a wall tablet's own account
 
 ## Requirements
@@ -36,6 +39,11 @@ UniFi Protect app does, so video starts quickly and talking to a visitor feels l
   with a **username and password** (a local UniFi OS user). An API key on its own isn't enough: the
   WebRTC connection uses the integration's login session.
 - A UniFi Protect doorbell. Tested with the G4 Doorbell Pro.
+- Home Assistant opened over **HTTPS** for talking to the visitor. Browsers, including the
+  Companion app, only allow the microphone on secure pages, so over plain HTTP the card shows video
+  and plays the visitor's audio but can't send yours. A local address such as
+  `http://homeassistant.local:8123` counts as plain HTTP. Use HTTPS through a certificate (for
+  example the Let's Encrypt add-on), a reverse proxy or Home Assistant Cloud.
 
 ## Installation
 
@@ -97,7 +105,7 @@ door_release_entity_id: switch.front_door_release
 | `camera_entity_id` | Yes | The doorbell's camera entity, from the UniFi Protect integration. |
 | `door_release_entity_id` | Yes | The `switch` or `input_boolean` that releases the door. |
 | `title` | No | The card's title. Defaults to the camera's name. |
-| `preview_when_motion_detected` | No | Show the live video when motion is detected, not only when someone rings. |
+| `preview_when_motion_detected` | No | Cover the live video until someone's at the door: while the doorbell detects motion (and 15 seconds after), for a minute after a ring, and during a call or a release. Tapping the cover shows it for a minute. Without it, the video always shows. |
 
 ### Settings on each device
 
@@ -191,6 +199,9 @@ VPN, the same as the UniFi Protect app on a local connection.
   only, or the console being unreachable.
 - **Debugging the connection:** set `DEBUG_DATACHANNELS` and `TRACE_DATACHANNELS` to `true` at the top
   of `src/unifi-protect-door-entry-card.js`, rebuild, and watch the browser console.
+- **Press to talk doesn't work, but video does:** Home Assistant is probably open over plain HTTP.
+  The microphone only works over HTTPS (see [Requirements](#requirements)). On Android, also check
+  the Companion app is allowed to use the microphone.
 
 ## Development
 
