@@ -27,14 +27,16 @@
             "name": "Name",
             "release_entity_id": "Door release",
             "release_mode": "How the release ends",
-            "release_seconds": "Release time"
+            "release_seconds": "Release time",
+            "relay_timer_parameter": "Relay timer parameter"
           },
           "data_description": {
             "camera_entity_id": "The doorbell's camera, from the UniFi Protect integration.",
             "name": "Used in notifications and the logbook. Defaults to the doorbell's name.",
             "release_entity_id": "The switch or input boolean that releases the door's latch while it's on.",
             "release_mode": "If the door release relay has its own auto turn-off timer, let it end the release: that keeps the latch safe even if Home Assistant stops responding.",
-            "release_seconds": "How long the latch stays released. With the relay's timer, set this to the relay's time: if the relay hasn't turned off 3 seconds after it, Home Assistant turns it off."
+            "release_seconds": "How long the latch stays released. With the relay's timer, set this to the relay's time: if the relay hasn't turned off 3 seconds after it, Home Assistant turns it off.",
+            "relay_timer_parameter": "Optional, for a Z-Wave relay with its own auto turn-off timer. Some relays (Zooz ZEN51 and ZEN17: parameter 2) don't restart the timer when they're turned off over Z-Wave, for example by the card's cancel button, so the next release is shorter. Enter the timer's configuration parameter and Home Assistant writes its value again after every release, which restarts the timer."
           }
         },
         "access": {

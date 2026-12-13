@@ -18,7 +18,8 @@ UniFi Protect app does, so video starts quickly and talking to a visitor feels l
 - NFC and fingerprint entry: scanning a tag registered in UniFi Protect, or a fingerprint the
   doorbell recognises, releases the door, for the tags and people you choose
 - Makes sure the door locks again: checks the release turned off, polls Z-Wave relays to confirm it,
-  and sends a critical alert to your phones if it can't
+  and sends a critical alert to your phones if it can't. A release turned on by anything else, such
+  as a dashboard toggle or an automation, is ended and checked the same way
 - Works with a relay's own auto turn-off timer, or times the release itself
 - Settings for each device, made on the card itself: the package camera (G4 Doorbell Pro) as a
   picture-in-picture view, a chime (the doorbell's own UniFi Protect ringtones, built-in chimes or
@@ -61,6 +62,12 @@ On the integration's page, choose **Add door**, then:
    parameter 2), choose **The relay's own auto turn-off timer ends it** and set the release time to
    the relay's: the relay then ends every release, even if Home Assistant stops responding. If the
    relay hasn't turned off 3 seconds after the release time, Home Assistant turns it off.
+
+   Some Z-Wave relays, including the Zooz ZEN51 and ZEN17, don't restart their timer when they're
+   turned off over Z-Wave (for example by the card's **cancel** button), so the next release only
+   gets the time that was left. Enter the timer's parameter (2 on those relays) as **Relay timer
+   parameter**, and Home Assistant writes its value again after every release, which restarts the
+   timer.
 2. **Access:** under **NFC tags**, tick the tags that open the door. They're listed with the
    people they're registered to in UniFi Protect. Under **Fingerprints** (on doorbells with a
    fingerprint reader), tick the people whose fingerprints open it. Register fingerprints in UniFi

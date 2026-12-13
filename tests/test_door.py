@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass, field
 import asyncio
+import sys
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -661,6 +663,198 @@ async def test_unload_during_release_turns_off(
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert hass.states.get(RELEASE).state == "off"
+
+
+# Watching the door release.
+
+
+async def test_outside_release_ended(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    door_events: list[Any],
+) -> None:
+    await setup_door()
+    # Turned on from a dashboard or an automation: ended after the release time.
+    await hass.services.async_call("switch", "turn_on", {"entity_id": RELEASE}, blocking=True)
+    await settle(hass)
+    assert relay.calls == ["on", "off"]
+    assert hass.states.get(RELEASE).state == "off"
+    assert door_events == []
+
+
+async def test_outside_release_relay_mode(
+    hass: HomeAssistant, setup_door: DoorFactory, relay: FakeRelay
+) -> None:
+    relay.auto_off = 0.1
+    await setup_door(release_mode="relay", release_seconds=0.1)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": RELEASE}, blocking=True)
+    await settle(hass)
+    # The relay's timer ended it.
+    assert relay.calls == ["on", "relay timer"]
+
+
+async def test_release_found_on_is_ended(
+    hass: HomeAssistant, setup_door: DoorFactory, relay: FakeRelay
+) -> None:
+    # On when the integration starts, for example after a restart during a release.
+    hass.states.async_set(RELEASE, "on")
+    await setup_door()
+    await settle(hass)
+    assert relay.calls == ["off"]
+
+    # Coming back on from unavailable.
+    hass.states.async_set(RELEASE, "unavailable")
+    hass.states.async_set(RELEASE, "on")
+    await settle(hass)
+    assert relay.calls == ["off", "off"]
+
+
+async def test_outside_release_not_confirmed(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    notifications: list[ServiceCall],
+) -> None:
+    make_zwave_relay(hass)
+    await setup_door()
+    relay.reports = False
+    hass.states.async_set(RELEASE, "on")
+    await settle(hass)
+    assert relay.calls == ["off", "off", "off", "off"]
+    assert notifications[-1].data["data"]["push"]["sound"]["critical"] == 1
+
+
+async def test_own_release_not_ended_twice(
+    hass: HomeAssistant, setup_door: DoorFactory, relay: FakeRelay
+) -> None:
+    await setup_door(release_seconds=0.3)
+    await hass.services.async_call(
+        DOMAIN, "release_door", {"camera_entity_id": CAMERA}, blocking=True
+    )
+    await asyncio.sleep(0.15)
+    # Not taken for an outside release: still released for the release time.
+    assert relay.calls == ["on"]
+    await settle(hass)
+    assert relay.calls == ["on", "off"]
+
+
+@pytest.fixture
+def config_writes(hass: HomeAssistant) -> list[ServiceCall]:
+    return async_mock_service(hass, "zwave_js", "set_config_parameter")
+
+
+async def test_relay_timer_restarted(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    config_writes: list[ServiceCall],
+) -> None:
+    make_zwave_relay(hass)
+    await setup_door(relay_timer_parameter=2)
+    with patch.object(door_module, "zwave_config_value", return_value=4) as read:
+        await hass.services.async_call(
+            DOMAIN, "release_door", {"camera_entity_id": CAMERA}, blocking=True
+        )
+        await hass.services.async_call(
+            DOMAIN, "end_door_release", {"camera_entity_id": CAMERA}, blocking=True
+        )
+        await settle(hass)
+
+    read.assert_called_once_with(hass, RELEASE, 2)
+    assert [call.data for call in config_writes] == [
+        {"entity_id": RELEASE, "parameter": 2, "value": 4}
+    ]
+
+
+async def test_relay_timer_not_set(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    config_writes: list[ServiceCall],
+) -> None:
+    make_zwave_relay(hass)
+    await setup_door()
+    scan(hass, "04AAAA", "Sam Smith")
+    await settle(hass)
+    assert relay.calls == ["on", "off"]
+    assert config_writes == []
+
+
+async def test_relay_timer_unreadable(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    config_writes: list[ServiceCall],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await setup_door(relay_timer_parameter=2)
+    scan(hass, "04AAAA", "Sam Smith")
+    await settle(hass)
+    # Not a Z-Wave JS entity: the door still works, and the reason is logged.
+    assert relay.calls == ["on", "off"]
+    assert config_writes == []
+    assert "can't restart the relay's timer" in caplog.text
+    assert "isn't a Z-Wave JS entity" in caplog.text
+
+
+def test_zwave_config_value(hass: HomeAssistant) -> None:
+    make_zwave_relay(hass)
+
+    def value(prop: int, key: int | None, current: Any) -> SimpleNamespace:
+        return SimpleNamespace(property_=prop, property_key=key, value=current)
+
+    node = SimpleNamespace(
+        get_configuration_values=lambda: {
+            "7-112-0-1": value(1, None, 0),
+            "7-112-0-2-255": value(2, 255, 9),
+            "7-112-0-2": value(2, None, 4),
+            "7-112-0-3": value(3, None, None),
+        }
+    )
+    helpers = SimpleNamespace(async_get_node_from_entity_id=lambda hass, entity_id: node)
+    with patch.dict(
+        sys.modules,
+        {
+            "homeassistant.components.zwave_js": SimpleNamespace(helpers=helpers),
+            "homeassistant.components.zwave_js.helpers": helpers,
+        },
+    ):
+        assert door_module.zwave_config_value(hass, RELEASE, 2) == 4
+        with pytest.raises(ValueError, match="no value yet"):
+            door_module.zwave_config_value(hass, RELEASE, 3)
+        with pytest.raises(ValueError, match="no configuration parameter 9"):
+            door_module.zwave_config_value(hass, RELEASE, 9)
+
+
+async def test_relay_timer_parameter_setting(
+    hass: HomeAssistant, setup_door: DoorFactory, notifications: list[ServiceCall]
+) -> None:
+    entry = await setup_door()
+    subentry_id = next(iter(entry.subentries))
+
+    async def reconfigure(door_step: dict[str, Any]) -> dict[str, Any]:
+        result = await hass.config_entries.subentries.async_init(
+            (entry.entry_id, "door"),
+            context={"source": SOURCE_RECONFIGURE, "subentry_id": subentry_id},
+        )
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"], door_step
+        )
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"],
+            {"nfc": {"nfc_tags": ["04AAAA"]}, "fingerprint": {"fingerprint_users": []}},
+        )
+        await hass.config_entries.subentries.async_configure(result["flow_id"], {PHONE: "nfc"})
+        await hass.async_block_till_done()
+        return entry.subentries[subentry_id].data
+
+    data = await reconfigure(DOOR_STEP | {"name": "Front Door", "relay_timer_parameter": 2.0})
+    assert data["relay_timer_parameter"] == 2
+    assert entry.runtime_data.doors[subentry_id].config.relay_timer_parameter == 2
+    # Cleared.
+    data = await reconfigure(DOOR_STEP | {"name": "Front Door"})
+    assert "relay_timer_parameter" not in data
 
 
 # Fingerprints.

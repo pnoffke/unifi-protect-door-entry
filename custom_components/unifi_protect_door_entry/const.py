@@ -26,6 +26,9 @@ CONF_CAMERA_ENTITY_ID: Final = "camera_entity_id"
 CONF_RELEASE_ENTITY_ID: Final = "release_entity_id"
 CONF_RELEASE_MODE: Final = "release_mode"
 CONF_RELEASE_SECONDS: Final = "release_seconds"
+# A Z-Wave relay's auto turn-off timer configuration parameter, written again after every release
+# to restart the timer (some relays don't when turned off over Z-Wave). Optional.
+CONF_RELAY_TIMER_PARAMETER: Final = "relay_timer_parameter"
 CONF_NFC_TAGS: Final = "nfc_tags"
 # UniFi Protect user ids whose fingerprints open the door.
 CONF_FINGERPRINT_USERS: Final = "fingerprint_users"

@@ -13,6 +13,15 @@ is off, it sends a critical alert.
 
 A new release (another scan, or the card's button) while one is in progress starts again, so a
 scan is never ignored.
+
+The door release is watched too:
+
+- Turned on by anything else (a dashboard toggle, an automation, or found on when the integration
+  starts, for example after a restart during a release), it's ended and checked the same way, so
+  the door is never left released.
+- Some Z-Wave relays (Zooz ZEN51) don't restart their auto turn-off timer when they're turned off
+  over Z-Wave, so the next release only gets the time that was left. If the door has the relay's
+  timer parameter, its value is written again after every turn-off, which restarts the timer.
 """
 
 from __future__ import annotations
@@ -30,6 +39,7 @@ from homeassistant.const import (
     SERVICE_TURN_OFF,
     SERVICE_TURN_ON,
     STATE_OFF,
+    STATE_ON,
     STATE_UNAVAILABLE,
 )
 from homeassistant.core import (
@@ -58,6 +68,7 @@ from .const import (
     CONF_RELEASE_ENTITY_ID,
     CONF_RELEASE_MODE,
     CONF_RELEASE_SECONDS,
+    CONF_RELAY_TIMER_PARAMETER,
     DEFAULT_RELEASE_SECONDS,
     DOMAIN,
     EVENT_DOOR,
@@ -106,6 +117,34 @@ CRITICAL_PUSH_DATA = {
 }
 
 
+def zwave_config_value(hass: HomeAssistant, entity_id: str, parameter: int) -> Any:
+    """The current value of a configuration parameter of the Z-Wave device of entity_id.
+
+    Uses the Z-Wave JS integration's helper and its node's values: not a public API, so a change
+    is reported as a ValueError rather than failing somewhere obscure.
+    """
+
+    entity = er.async_get(hass).async_get(entity_id)
+    if entity is None or entity.platform != "zwave_js":
+        raise ValueError(f"{entity_id} isn't a Z-Wave JS entity")
+    try:
+        # Imported here: only needed for a Z-Wave relay, and Z-Wave JS mightn't be installed.
+        from homeassistant.components.zwave_js.helpers import (  # noqa: PLC0415
+            async_get_node_from_entity_id,
+        )
+
+        node = async_get_node_from_entity_id(hass, entity_id)
+        values = node.get_configuration_values().values()
+    except (ImportError, AttributeError) as err:
+        raise ValueError(f"can't read the Z-Wave JS device's settings: {err}") from err
+    for value in values:
+        if value.property_ == parameter and value.property_key is None:
+            if value.value is None:
+                raise ValueError(f"parameter {parameter} has no value yet")
+            return value.value
+    raise ValueError(f"the device has no configuration parameter {parameter}")
+
+
 @dataclass(frozen=True, kw_only=True)
 class DoorConfig:
     """A door's settings, from its config subentry."""
@@ -115,6 +154,7 @@ class DoorConfig:
     release_entity_id: str
     release_mode: str
     release_seconds: float
+    relay_timer_parameter: int | None
     nfc_tags: frozenset[str]
     fingerprint_users: frozenset[str]
     notify_nfc: tuple[str, ...]
@@ -131,6 +171,7 @@ class DoorConfig:
             release_entity_id=data[CONF_RELEASE_ENTITY_ID],
             release_mode=data.get(CONF_RELEASE_MODE, RELEASE_MODE_TIMER),
             release_seconds=float(data.get(CONF_RELEASE_SECONDS, DEFAULT_RELEASE_SECONDS)),
+            relay_timer_parameter=data.get(CONF_RELAY_TIMER_PARAMETER),
             nfc_tags=frozenset(data.get(CONF_NFC_TAGS, ())),
             fingerprint_users=frozenset(data.get(CONF_FINGERPRINT_USERS, ())),
             notify_nfc=tuple(data.get(CONF_NOTIFY_NFC, legacy_notify)),
@@ -166,10 +207,14 @@ class Door:
         self._unsubs: list[CALLBACK_TYPE] = []
         # The current release: started by async_release, ended by _async_finish.
         self._task: asyncio.Task[None] | None = None
+        # Turn-on calls in progress, so the release turning on then isn't taken for someone else's.
+        self._turning_on = 0
+        # Writes of the relay's timer parameter, one at a time.
+        self._timer_reset_lock = asyncio.Lock()
 
     @callback
     def async_start(self) -> None:
-        """Start listening for NFC and fingerprint scans."""
+        """Start listening for NFC and fingerprint scans, and watching the door release."""
 
         if self.config.nfc_tags:
             self._async_listen(EVENT_ENTITY_NFC, "NFC tags", self._async_nfc_scanned)
@@ -177,6 +222,14 @@ class Door:
             self._async_listen(
                 EVENT_ENTITY_FINGERPRINT, "fingerprints", self._async_fingerprint_read
             )
+        self._unsubs.append(
+            async_track_state_change_event(
+                self.hass, self.config.release_entity_id, self._async_release_changed
+            )
+        )
+        state = self.hass.states.get(self.config.release_entity_id)
+        if state is not None and state.state == STATE_ON:
+            self._async_end_outside_release(state.context)
 
     @callback
     def _async_listen(self, key: str, what: str, action: Any) -> None:
@@ -201,6 +254,74 @@ class Door:
         self._unsubs.clear()
         if self._async_cancel_release():
             await self._async_turn_off(Context())
+
+    # Watching the door release.
+
+    @callback
+    def _async_release_changed(self, event: Event[EventStateChangedData]) -> None:
+        old_state, new_state = event.data["old_state"], event.data["new_state"]
+        if new_state is None:
+            return
+        was_on = old_state is not None and old_state.state == STATE_ON
+        if new_state.state == STATE_ON and not was_on:
+            self._async_end_outside_release(new_state.context)
+        elif new_state.state == STATE_OFF and was_on:
+            self._async_reset_relay_timer()
+
+    @callback
+    def _async_end_outside_release(self, cause: Context) -> None:
+        """End a release this integration didn't start, as if it had, and check it's off."""
+
+        if self._turning_on or (self._task is not None and not self._task.done()):
+            # This integration's own release, or it's already ending or checking one.
+            return
+        _LOGGER.info(
+            "%s: %s was turned on outside this integration; ending the release after %s s",
+            self.config.name,
+            self.config.release_entity_id,
+            f"{self.config.release_seconds:g}",
+        )
+        context = Context(parent_id=cause.id)
+        self._task = self._entry.async_create_background_task(
+            self.hass, self._async_finish(context), f"{DOMAIN} {self.config.name} outside release"
+        )
+
+    @callback
+    def _async_reset_relay_timer(self) -> None:
+        if self.config.relay_timer_parameter is None:
+            return
+        self._entry.async_create_background_task(
+            self.hass,
+            self._async_write_relay_timer(self.config.relay_timer_parameter),
+            f"{DOMAIN} {self.config.name} relay timer reset",
+        )
+
+    async def _async_write_relay_timer(self, parameter: int) -> None:
+        """Write the relay's timer parameter's own value again, which restarts its timer."""
+
+        entity_id = self.config.release_entity_id
+        async with self._timer_reset_lock:
+            try:
+                value = zwave_config_value(self.hass, entity_id, parameter)
+            except ValueError as err:
+                _LOGGER.warning(
+                    "%s: can't restart the relay's timer: %s", self.config.name, err
+                )
+                return
+            try:
+                await self.hass.services.async_call(
+                    "zwave_js",
+                    "set_config_parameter",
+                    {ATTR_ENTITY_ID: entity_id, "parameter": parameter, "value": value},
+                    blocking=True,
+                )
+            except HomeAssistantError as err:
+                _LOGGER.warning(
+                    "%s: couldn't restart the relay's timer (parameter %s): %s",
+                    self.config.name,
+                    parameter,
+                    err,
+                )
 
     @staticmethod
     def _new_event(event: Event[EventStateChangedData]) -> Any:
@@ -444,13 +565,18 @@ class Door:
 
     async def _async_switch(self, service: str, context: Context) -> None:
         entity_id = self.config.release_entity_id
-        await self.hass.services.async_call(
-            split_entity_id(entity_id)[0],
-            service,
-            {ATTR_ENTITY_ID: entity_id},
-            blocking=True,
-            context=context,
-        )
+        turning_on = service == SERVICE_TURN_ON
+        self._turning_on += turning_on
+        try:
+            await self.hass.services.async_call(
+                split_entity_id(entity_id)[0],
+                service,
+                {ATTR_ENTITY_ID: entity_id},
+                blocking=True,
+                context=context,
+            )
+        finally:
+            self._turning_on -= turning_on
 
     async def _async_turn_off(self, context: Context) -> None:
         """Turn the release off, logging rather than raising if that fails."""

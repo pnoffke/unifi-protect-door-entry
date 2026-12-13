@@ -50,6 +50,7 @@ from .const import (
     CONF_RELEASE_ENTITY_ID,
     CONF_RELEASE_MODE,
     CONF_RELEASE_SECONDS,
+    CONF_RELAY_TIMER_PARAMETER,
     DEFAULT_RELEASE_SECONDS,
     DOMAIN,
     EVENT_ENTITY_FINGERPRINT,
@@ -94,6 +95,9 @@ DOOR_SCHEMA = vol.Schema(
             NumberSelectorConfig(
                 min=1, max=30, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="s"
             )
+        ),
+        vol.Optional(CONF_RELAY_TIMER_PARAMETER): NumberSelector(
+            NumberSelectorConfig(min=1, max=255, step=1, mode=NumberSelectorMode.BOX)
         ),
     }
 )
@@ -162,6 +166,11 @@ class DoorSubentryFlow(ConfigSubentryFlow):
             if not errors:
                 self._data.update(user_input)
                 self._data[CONF_RELEASE_SECONDS] = int(user_input[CONF_RELEASE_SECONDS])
+                # Optional: cleared on reconfiguring, it's not in the input.
+                if (parameter := user_input.get(CONF_RELAY_TIMER_PARAMETER)) is None:
+                    self._data.pop(CONF_RELAY_TIMER_PARAMETER, None)
+                else:
+                    self._data[CONF_RELAY_TIMER_PARAMETER] = int(parameter)
                 self._data[CONF_NAME] = (
                     user_input.get(CONF_NAME) or ""
                 ).strip() or self._camera_name(camera_entity_id)
