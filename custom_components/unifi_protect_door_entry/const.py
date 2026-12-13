@@ -27,7 +27,25 @@ CONF_RELEASE_ENTITY_ID: Final = "release_entity_id"
 CONF_RELEASE_MODE: Final = "release_mode"
 CONF_RELEASE_SECONDS: Final = "release_seconds"
 CONF_NFC_TAGS: Final = "nfc_tags"
+# UniFi Protect user ids whose fingerprints open the door.
+CONF_FINGERPRINT_USERS: Final = "fingerprint_users"
+# Phones (notify actions) told when an NFC tag or fingerprint opens the door, and alerted if a
+# release doesn't confirm it turned off.
+CONF_NOTIFY_NFC: Final = "notify_nfc"
+CONF_NOTIFY_FINGERPRINT: Final = "notify_fingerprint"
+CONF_NOTIFY_FAILURE: Final = "notify_failure"
+# What each phone is told about, on the notifications step.
+CONF_NOTIFY_ON: Final = "notify_on"
+NOTIFY_ON_NONE: Final = "none"
+NOTIFY_ON_NFC: Final = "nfc"
+NOTIFY_ON_FINGERPRINT: Final = "fingerprint"
+NOTIFY_ON_BOTH: Final = "both"
+# Before 0.3.0: one list of phones, for NFC entries and failures.
 CONF_NOTIFY_SERVICES: Final = "notify_services"
+
+# The access step's sections.
+SECTION_NFC: Final = "nfc"
+SECTION_FINGERPRINT: Final = "fingerprint"
 
 # How a release ends: this integration turns the release off after the release time, or the
 # relay's own auto turn-off timer ends it (with this integration turning it off if it hasn't).
@@ -37,11 +55,17 @@ DEFAULT_RELEASE_SECONDS: Final = 4
 
 # How a release was started.
 METHOD_NFC: Final = "nfc"
+METHOD_FINGERPRINT: Final = "fingerprint"
 METHOD_ACTION: Final = "action"
 
-# The UniFi Protect NFC event entity's attributes.
+# The UniFi Protect NFC and fingerprint event entities: their keys, event types and attributes.
+EVENT_ENTITY_NFC: Final = "nfc"
+EVENT_ENTITY_FINGERPRINT: Final = "fingerprint"
 NFC_EVENT_TYPE_SCANNED: Final = "scanned"
+FINGERPRINT_EVENT_TYPE_IDENTIFIED: Final = "identified"
+FINGERPRINT_EVENT_TYPE_NOT_IDENTIFIED: Final = "not_identified"
 NFC_ATTR_NFC_ID: Final = "nfc_id"
+ATTR_ULP_ID: Final = "ulp_id"
 NFC_ATTR_FULL_NAME: Final = "full_name"
 NFC_ATTR_USER_STATUS: Final = "user_status"
 NFC_USER_STATUS_ACTIVE: Final = "ACTIVE"
@@ -53,8 +77,38 @@ EVENT_TYPE_REFUSED: Final = "refused"
 EVENT_TYPE_RELEASE_FAILED: Final = "release_failed"
 REFUSED_NOT_ALLOWED: Final = "not_allowed"
 REFUSED_USER_NOT_ACTIVE: Final = "user_not_active"
+REFUSED_NOT_IDENTIFIED: Final = "not_identified"
 
 # Actions, used by the card's door button.
 SERVICE_RELEASE_DOOR: Final = "release_door"
 SERVICE_END_DOOR_RELEASE: Final = "end_door_release"
 ATTR_CAMERA_ENTITY_ID: Final = "camera_entity_id"
+
+# Per-device card settings, saved in Home Assistant by the card's settings dialog.
+WS_TYPE_DEVICE_GET: Final = f"{DOMAIN}/device/get"
+WS_TYPE_DEVICE_SAVE: Final = f"{DOMAIN}/device/save"
+WS_TYPE_DEVICE_OPTIONS: Final = f"{DOMAIN}/device/options"
+WS_TYPE_DEVICE_CHECK_WAKE: Final = f"{DOMAIN}/device/check_wake"
+DEVICES_STORAGE_KEY: Final = f"{DOMAIN}.devices"
+DEVICES_STORAGE_VERSION: Final = 1
+
+PACKAGE_CAMERA_POSITIONS: Final = ("top-left", "top-right", "bottom-left", "bottom-right")
+CHIME_NONE: Final = "none"
+CHIME_BUILTIN: Final = "builtin"
+CHIME_RINGTONE: Final = "ringtone"
+CHIME_FILE: Final = "file"
+BUILTIN_CHIMES: Final = ("ding_dong", "westminster", "triple")
+SOUND_FILE_EXTENSIONS: Final = (".mp3", ".wav", ".ogg", ".m4a", ".aac")
+
+# The doorbell's UniFi Protect ringtones, served to the card.
+RINGTONE_URL: Final = f"/api/{DOMAIN}/ringtone/{{entity_id}}/{{ringtone_id}}"
+
+# Waking Android devices running the Home Assistant Companion app.
+MOBILE_APP_DOMAIN: Final = "mobile_app"
+# The Companion app's sensors used to check a device can be woken (their unique id suffixes).
+COMPANION_SENSOR_INTERACTIVE: Final = "is_interactive"
+COMPANION_SENSOR_DND: Final = "dnd_sensor"
+COMPANION_SENSOR_POWER_SAVE: Final = "power_save"
+# The doorbell's ring event entity and motion sensor.
+EVENT_ENTITY_DOORBELL: Final = "doorbell"
+DOORBELL_EVENT_TYPE_RING: Final = "ring"

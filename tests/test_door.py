@@ -30,6 +30,7 @@ from custom_components.unifi_protect_door_entry.const import DOMAIN, EVENT_DOOR
 
 CAMERA = "camera.front_doorbell"
 NFC = "event.front_doorbell_nfc"
+FINGERPRINT = "event.front_doorbell_fingerprint"
 RELEASE = "switch.door_release"
 PHONE = "mobile_app_phone"
 
@@ -114,6 +115,7 @@ def setup_door(hass: HomeAssistant, protect_camera: Any, relay: FakeRelay) -> Do
     async def setup(**overrides: Any) -> MockConfigEntry:
         assert await async_setup_component(hass, "http", {})
         hass.states.async_set(NFC, "unknown")
+        hass.states.async_set(FINGERPRINT, "unknown")
         data = {
             "name": "Front Door",
             "camera_entity_id": CAMERA,
@@ -121,8 +123,13 @@ def setup_door(hass: HomeAssistant, protect_camera: Any, relay: FakeRelay) -> Do
             "release_mode": "timer",
             "release_seconds": 0.2,
             "nfc_tags": ["04AAAA", "04CCCC"],
-            "notify_services": [PHONE],
+            "fingerprint_users": ["ulp-04AAAA", "ulp-04CCCC"],
+            "notify_nfc": [PHONE],
+            "notify_fingerprint": [PHONE],
+            "notify_failure": [PHONE],
         } | overrides
+        # An override of None removes the setting, as for a door set up by an older version.
+        data = {key: value for key, value in data.items() if value is not None}
         entry = MockConfigEntry(
             domain=DOMAIN,
             data={},
@@ -176,11 +183,48 @@ async def settle(hass: HomeAssistant) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
-def selector_options(result: dict[str, Any], key: str) -> dict[str, str]:
-    for marker, selector in result["data_schema"].schema.items():
+def fingerprint(
+    hass: HomeAssistant,
+    ulp_id: str = "",
+    name: str = "",
+    status: str = "ACTIVE",
+    event_type: str = "identified",
+) -> None:
+    """A fingerprint read on the doorbell, as the UniFi Protect fingerprint event entity reports it."""
+    hass.states.async_set(
+        FINGERPRINT,
+        dt_util.utcnow().isoformat(),
+        {"event_type": event_type, "ulp_id": ulp_id, "full_name": name, "user_status": status},
+    )
+
+
+def selector_options(
+    result: dict[str, Any], key: str, section: str | None = None
+) -> dict[str, str]:
+    schema = result["data_schema"].schema
+    if section is not None:
+        schema = next(value for marker, value in schema.items() if marker == section).schema.schema
+    for marker, selector in schema.items():
         if marker == key:
-            return {option["value"]: option["label"] for option in selector.config["options"]}
+            return {
+                option["value"] if isinstance(option, dict) else option: (
+                    option["label"] if isinstance(option, dict) else option
+                )
+                for option in selector.config["options"]
+            }
     raise KeyError(key)
+
+
+def defaults(result: dict[str, Any]) -> dict[str, Any]:
+    return {str(marker): marker.default() for marker in result["data_schema"].schema}
+
+
+DOOR_STEP = {
+    "camera_entity_id": CAMERA,
+    "release_entity_id": RELEASE,
+    "release_mode": "relay",
+    "release_seconds": 4.0,
+}
 
 
 # The settings flow.
@@ -192,34 +236,51 @@ async def test_add_door(
     relay: FakeRelay,
     notifications: list[ServiceCall],
 ) -> None:
+    # A phone with the Companion app, named after the phone; PHONE's has no config entry.
+    MockConfigEntry(domain="mobile_app", data={"device_name": "Sam's Phone"}).add_to_hass(hass)
+    async_mock_service(hass, "notify", "mobile_app_sam_s_phone")
+
     result = await hass.config_entries.subentries.async_init(
         (door_entry.entry_id, "door"), context={"source": SOURCE_USER}
     )
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "door"
+    assert result["last_step"] is False
 
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        {
-            "camera_entity_id": CAMERA,
-            "release_entity_id": RELEASE,
-            "release_mode": "relay",
-            "release_seconds": 4.0,
-        },
-    )
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], DOOR_STEP)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "access"
+    assert result["last_step"] is False
     # Every registered tag, by who it's assigned to.
-    assert selector_options(result, "nfc_tags") == {
+    tags = selector_options(result, "nfc_tags", "nfc")
+    assert tags == {
         "04BBBB": "Alex Jones (04BBBB)",
         "04CCCC": "Former Tenant (04CCCC) - user not active in UniFi Protect",
         "04AAAA": "Sam Smith (04AAAA)",
     }
-    assert list(selector_options(result, "nfc_tags")) == ["04BBBB", "04CCCC", "04AAAA"]
-    assert selector_options(result, "notify_services") == {PHONE: f"{PHONE} (notify.{PHONE})"}
+    assert list(tags) == ["04BBBB", "04CCCC", "04AAAA"]
+    # Every user, who can have fingerprints registered.
+    assert selector_options(result, "fingerprint_users", "fingerprint") == {
+        "ulp-04BBBB": "Alex Jones",
+        "ulp-04CCCC": "Former Tenant - not active in UniFi Protect",
+        "ulp-04AAAA": "Sam Smith",
+    }
 
     result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"nfc_tags": ["04AAAA"], "notify_services": [PHONE]}
+        result["flow_id"],
+        {"nfc": {"nfc_tags": ["04AAAA"]}, "fingerprint": {"fingerprint_users": ["ulp-04BBBB"]}},
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "notifications"
+    assert result["last_step"] is True
+    # One dropdown per phone, named after it, notifying nothing to start with.
+    assert defaults(result) == {PHONE: "none", "Sam's Phone": "none"}
+    assert selector_options(result, PHONE) == {
+        choice: choice for choice in ("none", "nfc", "fingerprint", "both")
+    }
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {PHONE: "nfc", "Sam's Phone": "both"}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     # Named after the doorbell by default.
@@ -231,13 +292,35 @@ async def test_add_door(
         "release_mode": "relay",
         "release_seconds": 4,
         "nfc_tags": ["04AAAA"],
-        "notify_services": [PHONE],
+        "fingerprint_users": ["ulp-04BBBB"],
+        "notify_nfc": [PHONE, "mobile_app_sam_s_phone"],
+        "notify_fingerprint": ["mobile_app_sam_s_phone"],
+        # Every phone told about entries is alerted if the release doesn't turn off.
+        "notify_failure": [PHONE, "mobile_app_sam_s_phone"],
     }
     await hass.async_block_till_done()
 
     # The new door is running.
     doors = door_entry.runtime_data.doors
     assert [door.config.name for door in doors.values()] == ["Front Doorbell"]
+
+
+async def test_add_door_without_fingerprint_reader(
+    hass: HomeAssistant,
+    door_entry: MockConfigEntry,
+    relay: FakeRelay,
+    notifications: list[ServiceCall],
+) -> None:
+    er.async_get(hass).async_remove(FINGERPRINT)
+    result = await hass.config_entries.subentries.async_init(
+        (door_entry.entry_id, "door"), context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], DOOR_STEP)
+    assert [str(marker) for marker in result["data_schema"].schema] == ["nfc"]
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"nfc": {"nfc_tags": ["04AAAA"]}}
+    )
+    assert selector_options(result, PHONE) == {"none": "none", "nfc": "nfc"}
 
 
 async def test_add_second_door_for_doorbell(
@@ -247,15 +330,7 @@ async def test_add_second_door_for_doorbell(
     result = await hass.config_entries.subentries.async_init(
         (entry.entry_id, "door"), context={"source": SOURCE_USER}
     )
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        {
-            "camera_entity_id": CAMERA,
-            "release_entity_id": RELEASE,
-            "release_mode": "timer",
-            "release_seconds": 4,
-        },
-    )
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], DOOR_STEP)
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"camera_entity_id": "already_configured"}
 
@@ -268,20 +343,22 @@ async def test_add_door_not_a_protect_camera(
         (door_entry.entry_id, "door"), context={"source": SOURCE_USER}
     )
     result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        {
-            "camera_entity_id": other.entity_id,
-            "release_entity_id": RELEASE,
-            "release_mode": "timer",
-            "release_seconds": 4,
-        },
+        result["flow_id"], DOOR_STEP | {"camera_entity_id": other.entity_id}
     )
     assert result["errors"] == {"camera_entity_id": "protect_unavailable"}
 
 
-async def test_reconfigure_door(hass: HomeAssistant, setup_door: DoorFactory) -> None:
-    # 04ZZZZ was selected, then removed from UniFi Protect.
-    entry = await setup_door(nfc_tags=["04AAAA", "04ZZZZ"])
+async def test_reconfigure_door(
+    hass: HomeAssistant, setup_door: DoorFactory, notifications: list[ServiceCall]
+) -> None:
+    # 04ZZZZ and ulp-gone were selected, then removed from UniFi Protect.
+    entry = await setup_door(
+        nfc_tags=["04AAAA", "04ZZZZ"],
+        fingerprint_users=["ulp-gone"],
+        notify_nfc=[],
+        notify_fingerprint=[PHONE],
+        notify_failure=[PHONE],
+    )
     subentry_id = next(iter(entry.subentries))
     old_door = entry.runtime_data.doors[subentry_id]
 
@@ -291,21 +368,25 @@ async def test_reconfigure_door(hass: HomeAssistant, setup_door: DoorFactory) ->
     )
     assert result["step_id"] == "door"
     result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        {
-            "camera_entity_id": CAMERA,
-            "name": "Front Door",
-            "release_entity_id": RELEASE,
-            "release_mode": "relay",
-            "release_seconds": 5,
-        },
+        result["flow_id"], DOOR_STEP | {"name": "Front Door", "release_seconds": 5}
     )
     assert result["step_id"] == "access"
-    # A removed tag is still listed while it's selected, so it can be deselected.
-    assert selector_options(result, "nfc_tags")["04ZZZZ"] == "04ZZZZ - no longer in UniFi Protect"
+    # Removed tags and users are still listed while selected, so they can be deselected.
+    assert selector_options(result, "nfc_tags", "nfc")["04ZZZZ"] == (
+        "04ZZZZ - no longer in UniFi Protect"
+    )
+    assert selector_options(result, "fingerprint_users", "fingerprint")["ulp-gone"] == (
+        "ulp-gone - no longer in UniFi Protect"
+    )
 
     result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"nfc_tags": ["04AAAA", "04BBBB"], "notify_services": []}
+        result["flow_id"],
+        {"nfc": {"nfc_tags": ["04AAAA", "04BBBB"]}, "fingerprint": {"fingerprint_users": []}},
+    )
+    assert result["step_id"] == "notifications"
+    assert defaults(result) == {PHONE: "fingerprint"}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {PHONE: "none"}
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
@@ -315,10 +396,51 @@ async def test_reconfigure_door(hass: HomeAssistant, setup_door: DoorFactory) ->
     assert subentry.data["release_mode"] == "relay"
     assert subentry.data["release_seconds"] == 5
     assert subentry.data["nfc_tags"] == ["04AAAA", "04BBBB"]
+    assert subentry.data["fingerprint_users"] == []
+    assert subentry.data["notify_nfc"] == subentry.data["notify_failure"] == []
     # The door was restarted with its new settings.
     door = entry.runtime_data.doors[subentry_id]
     assert door is not old_door
     assert door.config.nfc_tags == {"04AAAA", "04BBBB"}
+
+
+async def test_door_from_0_2(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    notifications: list[ServiceCall],
+) -> None:
+    """Doors set up by 0.2 had one list of phones: told about NFC entries and failures."""
+    entry = await setup_door(
+        notify_nfc=None,
+        notify_fingerprint=None,
+        notify_failure=None,
+        fingerprint_users=None,
+        notify_services=[PHONE],
+    )
+    door = next(iter(entry.runtime_data.doors.values()))
+    assert door.config.notify_nfc == door.config.notify_failure == (PHONE,)
+    assert door.config.notify_fingerprint == ()
+
+    subentry_id = next(iter(entry.subentries))
+    result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "door"),
+        context={"source": SOURCE_RECONFIGURE, "subentry_id": subentry_id},
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], DOOR_STEP | {"name": "Front Door"}
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {"nfc": {"nfc_tags": ["04AAAA"]}, "fingerprint": {"fingerprint_users": []}},
+    )
+    assert defaults(result) == {PHONE: "nfc"}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {PHONE: "nfc"}
+    )
+    data = entry.subentries[subentry_id].data
+    assert "notify_services" not in data
+    assert data["notify_nfc"] == data["notify_failure"] == [PHONE]
 
 
 # NFC scans.
@@ -486,7 +608,7 @@ async def test_no_nfc_entity(
 ) -> None:
     er.async_get(hass).async_remove(NFC)
     await setup_door()
-    assert "has no NFC event entity" in caplog.text
+    assert "has no nfc event entity" in caplog.text
 
 
 async def test_unload_during_release_turns_off(
@@ -499,6 +621,80 @@ async def test_unload_during_release_turns_off(
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert hass.states.get(RELEASE).state == "off"
+
+
+# Fingerprints.
+
+
+async def test_fingerprint_releases_door(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    notifications: list[ServiceCall],
+    door_events: list[Any],
+) -> None:
+    await setup_door(notify_nfc=[])
+    fingerprint(hass, "ulp-04AAAA", "Sam Smith")
+    await settle(hass)
+
+    assert relay.calls == ["on", "off"]
+    assert door_events[0].data["method"] == "fingerprint"
+    assert door_events[0].data["ulp_id"] == "ulp-04AAAA"
+    assert [call.data["message"] for call in notifications] == [
+        "Sam Smith opened the door with their fingerprint."
+    ]
+
+
+async def test_fingerprint_notifications_separate(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    notifications: list[ServiceCall],
+) -> None:
+    await setup_door(notify_fingerprint=[])
+    fingerprint(hass, "ulp-04AAAA", "Sam Smith")
+    await settle(hass)
+    assert relay.calls == ["on", "off"]
+    assert notifications == []
+
+
+@pytest.mark.parametrize(
+    ("ulp_id", "name", "status", "event_type", "reason"),
+    [
+        ("ulp-04BBBB", "Alex Jones", "ACTIVE", "identified", "not_allowed"),
+        ("ulp-04CCCC", "Former Tenant", "DEACTIVATED", "identified", "user_not_active"),
+        ("", "", "", "not_identified", "not_identified"),
+    ],
+)
+async def test_fingerprint_refused(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    door_events: list[Any],
+    ulp_id: str,
+    name: str,
+    status: str,
+    event_type: str,
+    reason: str,
+) -> None:
+    await setup_door()
+    fingerprint(hass, ulp_id, name, status, event_type)
+    await settle(hass)
+
+    assert relay.calls == []
+    assert [(event.data["type"], event.data["reason"]) for event in door_events] == [
+        ("refused", reason)
+    ]
+
+
+async def test_no_fingerprints_selected_ignores_reader(
+    hass: HomeAssistant, setup_door: DoorFactory, relay: FakeRelay, door_events: list[Any]
+) -> None:
+    await setup_door(fingerprint_users=[])
+    fingerprint(hass, "ulp-04AAAA", "Sam Smith")
+    await settle(hass)
+    assert relay.calls == []
+    assert door_events == []
 
 
 # The card's actions.

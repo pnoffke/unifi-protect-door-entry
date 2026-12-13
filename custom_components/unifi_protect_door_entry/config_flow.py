@@ -1,8 +1,9 @@
 """Config flow for UniFi Protect Door Entry.
 
-Setting up the integration only needs confirming. Each door is then added as a subentry, in two
-steps: the door (doorbell, door release, release time), then access (NFC tags and phones to
-notify). Reconfiguring a door runs the same steps with its current settings.
+Setting up the integration only needs confirming. Each door is then added as a subentry, in three
+steps: the door (doorbell, door release, release time), access (the NFC tags and people's
+fingerprints that open it) and notifications (which phones are told about what). Reconfiguring a
+door runs the same steps with its current settings.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.selector import (
     EntitySelector,
@@ -38,19 +40,38 @@ from homeassistant.util import slugify
 
 from .const import (
     CONF_CAMERA_ENTITY_ID,
+    CONF_FINGERPRINT_USERS,
     CONF_NFC_TAGS,
+    CONF_NOTIFY_FAILURE,
+    CONF_NOTIFY_FINGERPRINT,
+    CONF_NOTIFY_NFC,
+    CONF_NOTIFY_ON,
     CONF_NOTIFY_SERVICES,
     CONF_RELEASE_ENTITY_ID,
     CONF_RELEASE_MODE,
     CONF_RELEASE_SECONDS,
     DEFAULT_RELEASE_SECONDS,
     DOMAIN,
+    EVENT_ENTITY_FINGERPRINT,
+    EVENT_ENTITY_NFC,
+    NOTIFY_ON_BOTH,
+    NOTIFY_ON_FINGERPRINT,
+    NOTIFY_ON_NFC,
+    NOTIFY_ON_NONE,
     RELEASE_MODE_RELAY,
     RELEASE_MODE_TIMER,
+    SECTION_FINGERPRINT,
+    SECTION_NFC,
     SUBENTRY_TYPE_DOOR,
     UNIFIPROTECT_DOMAIN,
 )
-from .protect import DoorEntryError, async_get_protect_api, nfc_tags
+from .protect import (
+    DoorEntryError,
+    async_get_event_entity_id,
+    async_get_protect_api,
+    nfc_tags,
+    protect_users,
+)
 
 DOOR_SCHEMA = vol.Schema(
     {
@@ -118,6 +139,10 @@ class DoorSubentryFlow(ConfigSubentryFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         self._data = dict(self._get_reconfigure_subentry().data)
+        # Doors set up before 0.3.0 have one list of phones, for NFC entries and failures.
+        if (legacy := self._data.pop(CONF_NOTIFY_SERVICES, None)) is not None:
+            self._data.setdefault(CONF_NOTIFY_NFC, legacy)
+            self._data.setdefault(CONF_NOTIFY_FAILURE, legacy)
         return await self.async_step_door()
 
     async def async_step_door(
@@ -147,14 +172,80 @@ class DoorSubentryFlow(ConfigSubentryFlow):
                 DOOR_SCHEMA, user_input or self._data
             ),
             errors=errors,
+            # The button reads "Next": the access step follows.
+            last_step=False,
         )
 
     async def async_step_access(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
+        has_nfc, has_fingerprint = self._doorbell_readers()
         if user_input is not None:
-            self._data[CONF_NFC_TAGS] = user_input.get(CONF_NFC_TAGS, [])
-            self._data[CONF_NOTIFY_SERVICES] = user_input.get(CONF_NOTIFY_SERVICES, [])
+            if has_nfc:
+                self._data[CONF_NFC_TAGS] = user_input[SECTION_NFC].get(CONF_NFC_TAGS, [])
+            if has_fingerprint:
+                self._data[CONF_FINGERPRINT_USERS] = user_input[SECTION_FINGERPRINT].get(
+                    CONF_FINGERPRINT_USERS, []
+                )
+            return await self.async_step_notifications()
+
+        fields: dict[Any, Any] = {}
+        suggested: dict[str, Any] = {}
+        if has_nfc:
+            fields[vol.Required(SECTION_NFC)] = section(
+                vol.Schema({vol.Optional(CONF_NFC_TAGS): self._multi(self._nfc_tag_options())}),
+                {"collapsed": False},
+            )
+            suggested[SECTION_NFC] = {CONF_NFC_TAGS: self._data.get(CONF_NFC_TAGS, [])}
+        if has_fingerprint:
+            fields[vol.Required(SECTION_FINGERPRINT)] = section(
+                vol.Schema(
+                    {
+                        vol.Optional(CONF_FINGERPRINT_USERS): self._multi(
+                            self._fingerprint_options()
+                        )
+                    }
+                ),
+                {"collapsed": False},
+            )
+            suggested[SECTION_FINGERPRINT] = {
+                CONF_FINGERPRINT_USERS: self._data.get(CONF_FINGERPRINT_USERS, [])
+            }
+        return self.async_show_form(
+            step_id="access",
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), suggested),
+            description_placeholders={
+                "door": self._data[CONF_NAME],
+                "no_readers": (
+                    ""
+                    if has_nfc or has_fingerprint
+                    else "\n\nThis doorbell has no NFC or fingerprint reader."
+                ),
+            },
+            last_step=False,
+        )
+
+    async def async_step_notifications(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        phones = self._phones()
+        if user_input is not None:
+            notify_on = {
+                service: user_input.get(label, NOTIFY_ON_NONE) for label, service in phones.items()
+            }
+            self._data[CONF_NOTIFY_NFC] = [
+                service for service, on in notify_on.items() if on in (NOTIFY_ON_NFC, NOTIFY_ON_BOTH)
+            ]
+            self._data[CONF_NOTIFY_FINGERPRINT] = [
+                service
+                for service, on in notify_on.items()
+                if on in (NOTIFY_ON_FINGERPRINT, NOTIFY_ON_BOTH)
+            ]
+            # Every phone told about entries also gets the critical alert if the door release
+            # doesn't confirm it turned off.
+            self._data[CONF_NOTIFY_FAILURE] = [
+                service for service, on in notify_on.items() if on != NOTIFY_ON_NONE
+            ]
             title = self._data[CONF_NAME]
             unique_id = self._data[CONF_CAMERA_ENTITY_ID]
             if self.source == SOURCE_RECONFIGURE:
@@ -167,38 +258,71 @@ class DoorSubentryFlow(ConfigSubentryFlow):
                 )
             return self.async_create_entry(title=title, data=self._data, unique_id=unique_id)
 
-        tag_options = self._nfc_tag_options()
-        schema = vol.Schema(
-            {
-                vol.Optional(CONF_NFC_TAGS): SelectSelector(
-                    SelectSelectorConfig(
-                        options=tag_options, multiple=True, mode=SelectSelectorMode.LIST
-                    )
-                ),
-                vol.Optional(CONF_NOTIFY_SERVICES): SelectSelector(
-                    SelectSelectorConfig(
-                        options=self._notify_options(),
-                        multiple=True,
-                        mode=SelectSelectorMode.LIST,
-                    )
-                ),
-            }
+        has_nfc, has_fingerprint = self._doorbell_readers()
+        choices = [NOTIFY_ON_NONE]
+        if has_nfc:
+            choices.append(NOTIFY_ON_NFC)
+        if has_fingerprint:
+            choices.append(NOTIFY_ON_FINGERPRINT)
+        if has_nfc and has_fingerprint:
+            choices.append(NOTIFY_ON_BOTH)
+        selector = SelectSelector(
+            SelectSelectorConfig(
+                options=choices,
+                mode=SelectSelectorMode.DROPDOWN,
+                translation_key=CONF_NOTIFY_ON,
+            )
         )
+
+        nfc = set(self._data.get(CONF_NOTIFY_NFC, []))
+        fingerprint = set(self._data.get(CONF_NOTIFY_FINGERPRINT, []))
+        failure = set(self._data.get(CONF_NOTIFY_FAILURE, []))
+        fields: dict[Any, Any] = {}
+        for label, service in phones.items():
+            if service in nfc and service in fingerprint:
+                current = NOTIFY_ON_BOTH
+            elif service in nfc:
+                current = NOTIFY_ON_NFC
+            elif service in fingerprint:
+                current = NOTIFY_ON_FINGERPRINT
+            elif service in failure:
+                # Only the critical alert (a door set up before 0.3.0 without NFC tags).
+                current = NOTIFY_ON_NFC if has_nfc else choices[-1]
+            else:
+                current = NOTIFY_ON_NONE
+            if current not in choices:
+                current = NOTIFY_ON_NFC if has_nfc else NOTIFY_ON_NONE
+            # The field's name is the phone's name: the form shows it as the label.
+            fields[vol.Required(label, default=current)] = selector
+
         return self.async_show_form(
-            step_id="access",
-            data_schema=self.add_suggested_values_to_schema(
-                schema,
-                {
-                    CONF_NFC_TAGS: self._data.get(CONF_NFC_TAGS, []),
-                    CONF_NOTIFY_SERVICES: self._data.get(CONF_NOTIFY_SERVICES, []),
-                },
-            ),
+            step_id="notifications",
+            data_schema=vol.Schema(fields),
             description_placeholders={
                 "door": self._data[CONF_NAME],
-                "no_tags": (
-                    "" if tag_options else "\n\nNo NFC tags are registered in UniFi Protect."
+                "no_phones": (
+                    ""
+                    if phones
+                    else "\n\nNo phones have the Home Assistant Companion app set up."
                 ),
             },
+            last_step=True,
+        )
+
+    @staticmethod
+    def _multi(options: list[SelectOptionDict]) -> SelectSelector:
+        """Tick boxes for each option."""
+        return SelectSelector(
+            SelectSelectorConfig(options=options, multiple=True, mode=SelectSelectorMode.LIST)
+        )
+
+    def _doorbell_readers(self) -> tuple[bool, bool]:
+        """Whether the doorbell has an NFC reader, and a fingerprint reader."""
+        camera_entity_id = self._data[CONF_CAMERA_ENTITY_ID]
+        return (
+            async_get_event_entity_id(self.hass, camera_entity_id, EVENT_ENTITY_NFC) is not None,
+            async_get_event_entity_id(self.hass, camera_entity_id, EVENT_ENTITY_FINGERPRINT)
+            is not None,
         )
 
     def _camera_has_door(self, camera_entity_id: str) -> bool:
@@ -250,8 +374,34 @@ class DoorSubentryFlow(ConfigSubentryFlow):
         )
         return options
 
-    def _notify_options(self) -> list[SelectOptionDict]:
-        """The Home Assistant Companion app notify actions, named after their phones."""
+    def _fingerprint_options(self) -> list[SelectOptionDict]:
+        """The console's users, whose fingerprints can be registered, and any selected since removed."""
+
+        selected: list[str] = self._data.get(CONF_FINGERPRINT_USERS, [])
+        try:
+            users = protect_users(
+                async_get_protect_api(self.hass, self._data[CONF_CAMERA_ENTITY_ID])
+            )
+        except DoorEntryError:
+            users = []
+
+        options = [
+            SelectOptionDict(
+                value=user.ulp_id,
+                label=user.name if user.active else f"{user.name} - not active in UniFi Protect",
+            )
+            for user in users
+        ]
+        known = {user.ulp_id for user in users}
+        options.extend(
+            SelectOptionDict(value=ulp_id, label=f"{ulp_id} - no longer in UniFi Protect")
+            for ulp_id in selected
+            if ulp_id not in known
+        )
+        return options
+
+    def _phones(self) -> dict[str, str]:
+        """The Home Assistant Companion app notify actions, by their phones' names."""
 
         phone_names = {
             f"mobile_app_{slugify(entry.data['device_name'])}": entry.data["device_name"]
@@ -263,11 +413,18 @@ class DoorSubentryFlow(ConfigSubentryFlow):
             for service in self.hass.services.async_services_for_domain("notify")
             if service.startswith("mobile_app_")
         )
-        selected: list[str] = self._data.get(CONF_NOTIFY_SERVICES, [])
-        services += [service for service in selected if service not in services]
-        return [
-            SelectOptionDict(
-                value=service, label=f"{phone_names.get(service, service)} (notify.{service})"
-            )
-            for service in services
+        # Phones the door notifies, even if their notify action has gone, so they can be removed.
+        selected = [
+            service
+            for key in (CONF_NOTIFY_NFC, CONF_NOTIFY_FINGERPRINT, CONF_NOTIFY_FAILURE)
+            for service in self._data.get(key, [])
         ]
+        services += list(dict.fromkeys(s for s in selected if s not in services))
+
+        phones: dict[str, str] = {}
+        for service in services:
+            label = phone_names.get(service, service)
+            if label in phones:
+                label = f"{label} ({service})"
+            phones[label] = service
+        return phones

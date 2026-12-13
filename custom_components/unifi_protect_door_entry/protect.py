@@ -7,8 +7,11 @@ This relies on internals of the core unifiprotect integration and the uiprotect 
 - ``api.bootstrap.get_device_from_mac()`` returns the camera
 - the API client's ``_last_token_cookie``, ``_url``, ``_verify_ssl`` and ``headers`` (used by
   webrtc_client.py to open the signalling websocket with the integration's session)
-- ``api.bootstrap.keyrings`` and ``ulp_users``: the NFC tags registered on the console, listed when
-  setting up a door (a scan is checked using the NFC event entity's public attributes instead)
+- ``api.api_request("ringtones")`` lists the console's ringtones, and ``api.api_request_raw(
+  "ringtones/<id>")`` returns one as an MP3, for the card's chime
+- ``api.bootstrap.keyrings`` and ``ulp_users``: the NFC tags and users registered on the console,
+  listed when setting up a door (a scan is checked using the NFC or fingerprint event entity's
+  public attributes instead)
 
 None of these are a public API, so each is checked and reported clearly if a Home Assistant or
 uiprotect update changes it, rather than failing somewhere obscure.
@@ -141,9 +144,40 @@ def nfc_tags(api: Any) -> list[NfcTag]:
     return sorted(tags, key=lambda tag: ((tag.user_name or "").casefold(), tag.nfc_id))
 
 
+@dataclass(frozen=True, kw_only=True)
+class ProtectUser:
+    """A user registered on the console, who can have NFC tags and fingerprints."""
+
+    ulp_id: str
+    name: str
+    active: bool
+
+
+def protect_users(api: Any) -> list[ProtectUser]:
+    """The users registered on the console, sorted by name."""
+
+    ulp_users = getattr(api.bootstrap, "ulp_users", None)
+    if ulp_users is None:
+        raise DoorEntryError(
+            ERR_UNSUPPORTED,
+            "This version of the UniFi Protect integration doesn't list users",
+        )
+    users = [
+        ProtectUser(
+            ulp_id=user.ulp_id,
+            name=user.full_name,
+            active=user.status == NFC_USER_STATUS_ACTIVE,
+        )
+        for user in ulp_users.as_list()
+    ]
+    return sorted(users, key=lambda user: (user.name.casefold(), user.ulp_id))
+
+
 @callback
-def async_get_nfc_event_entity_id(hass: HomeAssistant, camera_entity_id: str) -> str | None:
-    """The NFC event entity of the doorbell a camera entity belongs to, if it has one."""
+def async_get_event_entity_id(
+    hass: HomeAssistant, camera_entity_id: str, key: str
+) -> str | None:
+    """The doorbell's NFC or fingerprint event entity (key "nfc" or "fingerprint"), if it has one."""
 
     registry = er.async_get(hass)
     camera = registry.async_get(camera_entity_id)
@@ -153,10 +187,50 @@ def async_get_nfc_event_entity_id(hass: HomeAssistant, camera_entity_id: str) ->
         if (
             entity.platform == UNIFIPROTECT_DOMAIN
             and entity.domain == "event"
-            and (entity.translation_key == "nfc" or entity.unique_id.endswith("_nfc"))
+            and (entity.translation_key == key or entity.unique_id.endswith(f"_{key}"))
         ):
             return entity.entity_id
     return None
+
+
+@dataclass(frozen=True, kw_only=True)
+class Ringtone:
+    """A ringtone on the console, as played by UniFi Chimes."""
+
+    ringtone_id: str
+    name: str
+
+
+async def async_ringtones(api: Any) -> list[Ringtone]:
+    """The console's ringtones."""
+
+    try:
+        items = await api.api_request("ringtones")
+    except Exception as err:  # noqa: BLE001 - uiprotect raises several unrelated exception types
+        raise DoorEntryError(
+            ERR_PROTECT_UNAVAILABLE, f"Couldn't list UniFi Protect's ringtones: {err}"
+        ) from err
+    return [
+        Ringtone(ringtone_id=item["id"], name=item.get("name") or item["id"])
+        for item in items or []
+        if isinstance(item, dict) and str(item.get("id", "")).isalnum()
+    ]
+
+
+async def async_ringtone_audio(api: Any, ringtone_id: str) -> bytes:
+    """A ringtone's audio (MP3)."""
+
+    if not ringtone_id.isalnum():
+        raise DoorEntryError(ERR_NOT_A_PROTECT_CAMERA, "Invalid ringtone id")
+    try:
+        audio = await api.api_request_raw(f"ringtones/{ringtone_id}")
+    except Exception as err:  # noqa: BLE001 - uiprotect raises several unrelated exception types
+        raise DoorEntryError(
+            ERR_PROTECT_UNAVAILABLE, f"Couldn't get the ringtone from UniFi Protect: {err}"
+        ) from err
+    if not audio:
+        raise DoorEntryError(ERR_PROTECT_UNAVAILABLE, "UniFi Protect returned no ringtone")
+    return bytes(audio)
 
 
 def camera_details(camera: Camera) -> dict[str, Any]:

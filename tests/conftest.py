@@ -30,6 +30,8 @@ CAMERA_MAC = "AABBCCDDEEFF"
 CAMERA_ID = "camera-id-1"
 SESSION_TOKEN = "session-token"
 
+RINGTONES = {"aaaa1111": "Default", "bbbb2222": "45PH doorbell chime"}
+
 # NFC tags registered on the fake console: (nfc_id, user's name, user status).
 NFC_TAGS = [
     ("04AAAA", "Sam Smith", "ACTIVE"),
@@ -111,6 +113,19 @@ def make_camera(console_url: str = "https://192.0.2.1") -> SimpleNamespace:
         headers={"cookie": f"TOKEN={SESSION_TOKEN}", "x-csrf-token": "csrf"},
         is_public_only=False,
     )
+
+    async def api_request(path: str) -> Any:
+        assert path == "ringtones"
+        return [{"id": rid, "name": name} for rid, name in RINGTONES.items()]
+
+    async def api_request_raw(path: str) -> bytes:
+        ringtone_id = path.removeprefix("ringtones/")
+        if ringtone_id not in RINGTONES:
+            raise RuntimeError("404")
+        return b"ID3" + ringtone_id.encode()
+
+    api.api_request = api_request
+    api.api_request_raw = api_request_raw
     camera = SimpleNamespace(
         id=CAMERA_ID,
         api=api,
@@ -121,13 +136,13 @@ def make_camera(console_url: str = "https://192.0.2.1") -> SimpleNamespace:
         for nfc_id, _, _ in NFC_TAGS
     ]
     users = {
-        f"ulp-{nfc_id}": SimpleNamespace(full_name=name, status=status)
+        f"ulp-{nfc_id}": SimpleNamespace(ulp_id=f"ulp-{nfc_id}", full_name=name, status=status)
         for nfc_id, name, status in NFC_TAGS
     }
     api.bootstrap = SimpleNamespace(
         get_device_from_mac=lambda mac: camera if mac == CAMERA_MAC else None,
         keyrings=SimpleNamespace(as_list=lambda: list(keyrings)),
-        ulp_users=SimpleNamespace(by_ulp_id=users.get),
+        ulp_users=SimpleNamespace(by_ulp_id=users.get, as_list=lambda: list(users.values())),
     )
     return camera
 
@@ -169,6 +184,32 @@ async def protect_camera(hass: HomeAssistant) -> AsyncGenerator[tuple[str, Simpl
             device_id=device.id,
             translation_key="nfc",
             suggested_object_id="front_doorbell_nfc",
+        )
+        registry.async_get_or_create(
+            "event",
+            "unifiprotect",
+            f"{CAMERA_MAC}_doorbell",
+            config_entry=ufp_entry,
+            device_id=device.id,
+            translation_key="doorbell",
+            suggested_object_id="front_doorbell_doorbell",
+        )
+        registry.async_get_or_create(
+            "binary_sensor",
+            "unifiprotect",
+            f"{CAMERA_MAC}_motion",
+            config_entry=ufp_entry,
+            device_id=device.id,
+            suggested_object_id="front_doorbell_motion",
+        )
+        registry.async_get_or_create(
+            "event",
+            "unifiprotect",
+            f"{CAMERA_MAC}_fingerprint",
+            config_entry=ufp_entry,
+            device_id=device.id,
+            translation_key="fingerprint",
+            suggested_object_id="front_doorbell_fingerprint",
         )
         yield entity.entity_id, camera
         # Unload while unifiprotect's unload is still patched: it can't stop the fake client.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,11 @@ from homeassistant.data_entry_flow import FlowResultType
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.unifi_protect_door_entry.const import CARD_URL_PATH, DOMAIN
+from custom_components.unifi_protect_door_entry.const import (
+    CARD_FILENAME,
+    CARD_URL_PATH,
+    DOMAIN,
+)
 
 
 async def test_flow_needs_unifiprotect(hass: HomeAssistant) -> None:
@@ -55,7 +60,9 @@ async def test_card_served_and_loaded(
     version = json.loads(
         (Path(__file__).parents[1] / "custom_components" / DOMAIN / "manifest.json").read_text()
     )["version"]
-    assert card_urls == [f"{CARD_URL_PATH}?v={version}"]
+    card = Path(__file__).parents[1] / "custom_components" / DOMAIN / "frontend" / CARD_FILENAME
+    card_hash = hashlib.sha256(card.read_bytes()).hexdigest()[:8]
+    assert card_urls == [f"{CARD_URL_PATH}?v={version}-{card_hash}"]
 
     client = await hass_client()
     response = await client.get(card_urls[0])

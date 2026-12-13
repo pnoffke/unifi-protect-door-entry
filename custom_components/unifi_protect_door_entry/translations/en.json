@@ -21,7 +21,7 @@
       "step": {
         "door": {
           "title": "Door",
-          "description": "The doorbell at this door and the switch that releases its latch. The door entry card's door button and NFC tags both use these settings.",
+          "description": "The doorbell at this door and the switch that releases its latch. The door entry card's door button, NFC tags and fingerprints all use these settings.",
           "data": {
             "camera_entity_id": "Doorbell",
             "name": "Name",
@@ -38,16 +38,28 @@
           }
         },
         "access": {
-          "title": "Access and notifications",
-          "description": "Choose who can open {door} with an NFC tag. Tags are registered to people in UniFi Protect. A scan only opens the door while its user is active there.{no_tags}",
-          "data": {
-            "nfc_tags": "NFC tags that open the door",
-            "notify_services": "Phones to notify"
-          },
-          "data_description": {
-            "nfc_tags": "Scanning one of these on the doorbell releases the door.",
-            "notify_services": "These phones get a notification when an NFC tag opens the door, and a critical alert if the door release doesn't confirm it turned off."
+          "title": "Access",
+          "description": "Choose who can open {door}. NFC tags and fingerprints are registered to people in UniFi Protect, and only open the door while that person is active there.{no_readers}",
+          "sections": {
+            "nfc": {
+              "name": "NFC tags",
+              "description": "Scanning one of these tags on the doorbell releases the door.",
+              "data": {
+                "nfc_tags": "NFC tags that open the door"
+              }
+            },
+            "fingerprint": {
+              "name": "Fingerprints",
+              "description": "When the doorbell identifies one of these people's fingerprints, it releases the door. Register fingerprints in UniFi Protect.",
+              "data": {
+                "fingerprint_users": "People whose fingerprints open the door"
+              }
+            }
           }
+        },
+        "notifications": {
+          "title": "Notifications",
+          "description": "Choose what each phone (Home Assistant Companion app) is told about: who opened {door} with an NFC tag, a fingerprint, or both. Every phone that's told about either also gets a critical alert if the door release doesn't confirm it turned off.{no_phones}"
         }
       },
       "error": {
@@ -64,6 +76,14 @@
       "options": {
         "timer": "Home Assistant turns it off after the release time",
         "relay": "The relay's own auto turn-off timer ends it"
+      }
+    },
+    "notify_on": {
+      "options": {
+        "none": "Nothing",
+        "nfc": "NFC tags",
+        "fingerprint": "Fingerprints",
+        "both": "NFC tags and fingerprints"
       }
     }
   },

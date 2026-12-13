@@ -1,0 +1,382 @@
+"""Per-device card settings, the settings dialog's choices, ringtones, and waking devices."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.util import dt as dt_util
+
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockUser,
+    async_mock_service,
+)
+
+from custom_components.unifi_protect_door_entry import devices as devices_module
+from custom_components.unifi_protect_door_entry.const import DOMAIN
+
+CAMERA = "camera.front_doorbell"
+RING = "event.front_doorbell_doorbell"
+MOTION = "binary_sensor.front_doorbell_motion"
+DEVICE_KEY = "browser-0123456789"
+PANEL_SERVICE = "mobile_app_panel_0"
+INTERACTIVE = "binary_sensor.panel_0_interactive"
+
+
+@pytest.fixture(autouse=True)
+def short_test_delays() -> Generator[None]:
+    with (
+        patch.object(devices_module, "TEST_SCREEN_OFF_TIMEOUT", 1.0),
+        patch.object(devices_module, "TEST_SCREEN_OFF_SETTLE", 0.01),
+        patch.object(devices_module, "TEST_SCREEN_ON_TIMEOUT", 1.0),
+        patch.object(devices_module, "TEST_NO_SENSOR_DELAY", 0.01),
+    ):
+        yield
+
+
+def add_companion_device(
+    hass: HomeAssistant, name: str = "Panel 0", os_name: str = "Android"
+) -> str:
+    """A Home Assistant Companion app device. Returns its device id."""
+    entry = MockConfigEntry(
+        domain="mobile_app",
+        data={"device_name": name, "os_name": os_name, "webhook_id": f"hook-{name}"},
+    )
+    entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("mobile_app", f"id-{name}")}, name=name
+    )
+    return device.id
+
+
+def add_interactive_sensor(hass: HomeAssistant, device_id: str, state: str = "on") -> None:
+    entry_id = dr.async_get(hass).async_get(device_id).config_entry_id
+    er.async_get(hass).async_get_or_create(
+        "binary_sensor",
+        "mobile_app",
+        "hook-Panel 0_is_interactive",
+        config_entry=hass.config_entries.async_get_entry(entry_id),
+        device_id=device_id,
+        suggested_object_id="panel_0_interactive",
+    )
+    hass.states.async_set(INTERACTIVE, state)
+
+
+async def ws(hass_ws_client: Any, hass: HomeAssistant, **message: Any) -> dict[str, Any]:
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(message)
+    return await client.receive_json()
+
+
+def panel_settings(device_id: str, **overrides: Any) -> dict[str, Any]:
+    return {
+        "auto_wake": True,
+        "companion_device_id": device_id,
+        "card_path": "/dashboard-entrance/0",
+        "camera_entity_id": CAMERA,
+    } | overrides
+
+
+# Saving and getting settings.
+
+
+async def test_save_and_get(
+    hass: HomeAssistant, door_entry: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/get", device_key=DEVICE_KEY)
+    assert result["result"] == {"settings": None}
+
+    result = await ws(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/device/save",
+        device_key=DEVICE_KEY,
+        settings={
+            "show_package_camera": True,
+            "package_camera_position": "top-left",
+            "chime": {"type": "ringtone", "id": "bbbb2222", "name": "45PH doorbell chime"},
+            "idle_timeout": 300,
+            "idle_return_path": "/ground-floor",
+            "camera_entity_id": CAMERA,
+            "unknown": "dropped",
+        },
+    )
+    assert result["success"], result
+    saved = result["result"]["settings"]
+    assert saved["chime"] == {"type": "ringtone", "id": "bbbb2222", "name": "45PH doorbell chime"}
+    assert saved["idle_timeout"] == 300
+    assert saved["auto_wake"] is False
+    assert "unknown" not in saved
+
+    result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/get", device_key=DEVICE_KEY)
+    assert result["result"]["settings"] == saved
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"idle_return_path": "https://example.com"},
+        {"idle_timeout": -1},
+        {"package_camera_position": "middle"},
+        {"chime": {"type": "builtin", "id": "unknown"}},
+        {"chime": {"type": "file", "id": "//elsewhere/sound.mp3"}},
+    ],
+)
+async def test_save_invalid(
+    hass: HomeAssistant,
+    door_entry: MockConfigEntry,
+    hass_ws_client: Any,
+    settings: dict[str, Any],
+) -> None:
+    result = await ws(
+        hass_ws_client, hass, type=f"{DOMAIN}/device/save", device_key=DEVICE_KEY, settings=settings
+    )
+    assert not result["success"]
+
+
+async def test_save_needs_camera_access(
+    hass: HomeAssistant,
+    door_entry: MockConfigEntry,
+    hass_ws_client: Any,
+    hass_admin_user: MockUser,
+) -> None:
+    hass_admin_user.groups = []
+    hass_admin_user.mock_policy({"entities": {"entity_ids": {"camera.other": True}}})
+    result = await ws(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/device/save",
+        device_key=DEVICE_KEY,
+        settings={"camera_entity_id": CAMERA},
+    )
+    assert result["error"]["code"] == "unauthorized"
+
+
+# The settings dialog's choices, and ringtones.
+
+
+async def test_options(
+    hass: HomeAssistant, door_entry: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    www = Path(hass.config.path("www"))
+    (www / "sounds").mkdir(parents=True)
+    (www / "doorbell.mp3").write_bytes(b"x")
+    (www / "sounds" / "bell.WAV").write_bytes(b"x")
+    (www / "card.js").write_bytes(b"x")
+    (www / "community").mkdir()
+    (www / "community" / "card.mp3").write_bytes(b"x")
+    panel = add_companion_device(hass, "Panel 0")
+    phone = add_companion_device(hass, "Sam's iPhone", "iOS")
+
+    result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/options", camera_entity_id=CAMERA)
+    assert result["result"] == {
+        "ringtones": [
+            {"id": "aaaa1111", "name": "Default"},
+            {"id": "bbbb2222", "name": "45PH doorbell chime"},
+        ],
+        "sound_files": ["/local/doorbell.mp3", "/local/sounds/bell.WAV"],
+        "companion_devices": [
+            {"id": panel, "name": "Panel 0", "android": True},
+            {"id": phone, "name": "Sam's iPhone", "android": False},
+        ],
+    }
+
+
+async def test_ringtone(
+    hass: HomeAssistant, door_entry: MockConfigEntry, hass_client: Any
+) -> None:
+    client = await hass_client()
+    response = await client.get(f"/api/{DOMAIN}/ringtone/{CAMERA}/bbbb2222")
+    assert response.status == 200
+    assert response.content_type == "audio/mpeg"
+    assert await response.read() == b"ID3bbbb2222"
+
+    response = await client.get(f"/api/{DOMAIN}/ringtone/{CAMERA}/cccc3333")
+    assert response.status == 404
+
+
+async def test_ringtone_needs_login(
+    hass: HomeAssistant, door_entry: MockConfigEntry, hass_client_no_auth: Any
+) -> None:
+    client = await hass_client_no_auth()
+    response = await client.get(f"/api/{DOMAIN}/ringtone/{CAMERA}/bbbb2222")
+    assert response.status == 401
+
+
+# Waking devices.
+
+
+async def save(hass: HomeAssistant, entry: MockConfigEntry, settings: dict[str, Any]) -> None:
+    entry.runtime_data.device_settings.async_save(DEVICE_KEY, settings)
+    await hass.async_block_till_done()
+
+
+def ring(hass: HomeAssistant, event_type: str = "ring") -> None:
+    hass.states.async_set(RING, dt_util.utcnow().isoformat(), {"event_type": event_type})
+
+
+async def test_ring_wakes_device(hass: HomeAssistant, door_entry: MockConfigEntry) -> None:
+    calls = async_mock_service(hass, "notify", PANEL_SERVICE)
+    panel = add_companion_device(hass)
+    hass.states.async_set(RING, "unknown")
+    await save(hass, door_entry, panel_settings(panel))
+
+    ring(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [call.data for call in calls] == [
+        {"message": "command_screen_on"},
+        {"message": "command_webview", "data": {"command": "/dashboard-entrance/0"}},
+    ]
+
+    # Not again straight away.
+    ring(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"auto_wake": False},
+        {"companion_device_id": None},
+        {"camera_entity_id": "camera.other"},
+    ],
+)
+async def test_ring_doesnt_wake(
+    hass: HomeAssistant, door_entry: MockConfigEntry, settings: dict[str, Any]
+) -> None:
+    calls = async_mock_service(hass, "notify", PANEL_SERVICE)
+    panel = add_companion_device(hass)
+    hass.states.async_set(RING, "unknown")
+    await save(hass, door_entry, panel_settings(panel, **settings))
+    ring(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert calls == []
+
+
+async def test_ios_device_not_woken(hass: HomeAssistant, door_entry: MockConfigEntry) -> None:
+    calls = async_mock_service(hass, "notify", "mobile_app_panel_0")
+    phone = add_companion_device(hass, "Panel 0", "iOS")
+    hass.states.async_set(RING, "unknown")
+    await save(hass, door_entry, panel_settings(phone))
+    ring(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert calls == []
+
+
+async def test_motion_wakes_device(hass: HomeAssistant, door_entry: MockConfigEntry) -> None:
+    calls = async_mock_service(hass, "notify", PANEL_SERVICE)
+    panel = add_companion_device(hass)
+    hass.states.async_set(MOTION, "off")
+    await save(hass, door_entry, panel_settings(panel, auto_wake=False, wake_on_motion=True))
+
+    hass.states.async_set(MOTION, "on")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [call.data["message"] for call in calls] == ["command_screen_on", "command_webview"]
+
+
+async def test_settings_survive_reload(hass: HomeAssistant, door_entry: MockConfigEntry) -> None:
+    calls = async_mock_service(hass, "notify", PANEL_SERVICE)
+    panel = add_companion_device(hass)
+    hass.states.async_set(RING, "unknown")
+    await save(hass, door_entry, panel_settings(panel))
+    assert await hass.config_entries.async_reload(door_entry.entry_id)
+    await hass.async_block_till_done()
+
+    ring(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(calls) == 2
+
+
+# Checking auto-wake.
+
+
+async def check_wake(hass: HomeAssistant, hass_ws_client: Any) -> list[dict[str, Any]]:
+    """Run the check, turning the screen off when asked. Returns the messages."""
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/device/check_wake", "device_key": DEVICE_KEY})
+    assert (await client.receive_json())["success"]
+    messages = []
+    while True:
+        event = (await client.receive_json())["event"]
+        messages.append(event)
+        if event.get("step") == "turn_off_screen" and hass.states.get(INTERACTIVE):
+            hass.states.async_set(INTERACTIVE, "off")
+        if event.get("done"):
+            return messages
+
+
+async def test_check_wake_passes(
+    hass: HomeAssistant, door_entry: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    panel = add_companion_device(hass)
+    add_interactive_sensor(hass, panel)
+
+    async def wake(call: ServiceCall) -> None:
+        if call.data["message"] == "command_screen_on":
+            hass.states.async_set(INTERACTIVE, "on")
+
+    hass.services.async_register("notify", PANEL_SERVICE, wake)
+    await save(hass, door_entry, panel_settings(panel))
+
+    messages = await check_wake(hass, hass_ws_client)
+    checks = {m["check"]: m["status"] for m in messages if "check" in m}
+    assert checks == {
+        "device": "ok",
+        "notify": "ok",
+        "card": "ok",
+        "interactive": "ok",
+        "test": "ok",
+    }
+    assert messages[-1]["ok"] is True
+    saved = door_entry.runtime_data.device_settings.get(DEVICE_KEY)
+    assert saved["last_wake_test"]["ok"] is True
+
+
+async def test_check_wake_without_interactive_sensor(
+    hass: HomeAssistant, door_entry: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    calls = async_mock_service(hass, "notify", PANEL_SERVICE)
+    panel = add_companion_device(hass)
+    await save(hass, door_entry, panel_settings(panel))
+
+    messages = await check_wake(hass, hass_ws_client)
+    checks = {m["check"]: m["status"] for m in messages if "check" in m}
+    assert checks["interactive"] == "warning"
+    assert checks["test"] == "warning"
+    assert len(calls) == 2
+
+
+async def test_check_wake_not_android(
+    hass: HomeAssistant, door_entry: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    phone = add_companion_device(hass, "Panel 0", "iOS")
+    await save(hass, door_entry, panel_settings(phone))
+    messages = await check_wake(hass, hass_ws_client)
+    assert messages[0] == {
+        "check": "device",
+        "status": "error",
+        "message": "Panel 0 isn't an Android device. Only Android devices can be woken.",
+    }
+    assert messages[-1]["ok"] is False
+
+
+async def test_check_wake_screen_doesnt_wake(
+    hass: HomeAssistant, door_entry: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    async_mock_service(hass, "notify", PANEL_SERVICE)
+    panel = add_companion_device(hass)
+    add_interactive_sensor(hass, panel)
+    await save(hass, door_entry, panel_settings(panel))
+
+    messages = await check_wake(hass, hass_ws_client)
+    assert messages[-2]["check"] == "test"
+    assert messages[-2]["status"] == "error"
+    assert messages[-1]["ok"] is False

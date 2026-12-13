@@ -18,6 +18,13 @@ closes the signalling websocket. Closing the dashboard or losing the connection 
 
 The user must be allowed to read the camera entity, so this works for non-admin users (e.g. a wall
 tablet's account) without exposing anything they couldn't already see.
+
+The card's settings dialog uses four more commands, for this browser's settings (see devices.py):
+
+unifi_protect_door_entry/device/get          {device_key}: its settings, or null
+unifi_protect_door_entry/device/save         {device_key, settings}: save them
+unifi_protect_door_entry/device/options      {camera_entity_id}: the choices for the dialog
+unifi_protect_door_entry/device/check_wake   {device_key} (subscription): check auto-wake
 """
 
 from __future__ import annotations
@@ -25,8 +32,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from pathlib import Path
+
 import aiohttp
 import probatio
+import voluptuous as vol
 
 from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components import websocket_api
@@ -34,8 +44,26 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import config_validation as cv
 
-from .const import DOMAIN, ERR_CONNECTION_FAILED, ERR_NOT_LOADED, WS_TYPE_WEBRTC_BOOTSTRAP
-from .protect import DoorEntryError, async_get_protect_camera, camera_details
+from .companion import async_companion_devices
+from .const import (
+    DOMAIN,
+    ERR_CONNECTION_FAILED,
+    ERR_NOT_LOADED,
+    SOUND_FILE_EXTENSIONS,
+    WS_TYPE_DEVICE_CHECK_WAKE,
+    WS_TYPE_DEVICE_GET,
+    WS_TYPE_DEVICE_OPTIONS,
+    WS_TYPE_DEVICE_SAVE,
+    WS_TYPE_WEBRTC_BOOTSTRAP,
+)
+from .devices import DEVICE_KEY, DeviceSettings
+from .protect import (
+    DoorEntryError,
+    async_get_protect_api,
+    async_get_protect_camera,
+    async_ringtones,
+    camera_details,
+)
 from .webrtc_client import WebrtcClient, WebrtcSessions
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,6 +72,10 @@ _LOGGER = logging.getLogger(__name__)
 @callback
 def async_register_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_webrtc_bootstrap)
+    websocket_api.async_register_command(hass, ws_device_get)
+    websocket_api.async_register_command(hass, ws_device_save)
+    websocket_api.async_register_command(hass, ws_device_options)
+    websocket_api.async_register_command(hass, ws_device_check_wake)
 
 
 @websocket_api.websocket_command(
@@ -114,3 +146,152 @@ async def ws_webrtc_bootstrap(
         _LOGGER.warning("Couldn't send the WebRTC offer for %s: %s", entity_id, err)
         forward("error", {"code": ERR_CONNECTION_FAILED, "message": str(err)})
         await client.close()
+
+
+def _device_settings(hass: HomeAssistant) -> DeviceSettings | None:
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    return entries[0].runtime_data.device_settings if entries else None
+
+
+def _not_loaded(connection: websocket_api.ActiveConnection, msg_id: int) -> None:
+    connection.send_error(
+        msg_id, ERR_NOT_LOADED, "The UniFi Protect Door Entry integration isn't set up"
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): WS_TYPE_DEVICE_GET,
+        probatio.Required("device_key"): DEVICE_KEY,
+    }
+)
+@callback
+def ws_device_get(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """This browser's settings, or null if it has none yet."""
+
+    if (devices := _device_settings(hass)) is None:
+        _not_loaded(connection, msg["id"])
+        return
+    connection.send_result(msg["id"], {"settings": devices.get(msg["device_key"])})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): WS_TYPE_DEVICE_SAVE,
+        probatio.Required("device_key"): DEVICE_KEY,
+        probatio.Required("settings"): dict,
+    }
+)
+@callback
+def ws_device_save(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Save this browser's settings."""
+
+    if (devices := _device_settings(hass)) is None:
+        _not_loaded(connection, msg["id"])
+        return
+    settings = msg["settings"]
+    camera_entity_id = settings.get("camera_entity_id")
+    if camera_entity_id and not connection.user.permissions.check_entity(
+        camera_entity_id, POLICY_READ
+    ):
+        raise Unauthorized(entity_id=camera_entity_id)
+    try:
+        saved = devices.async_save(msg["device_key"], settings)
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+    connection.send_result(msg["id"], {"settings": saved})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): WS_TYPE_DEVICE_OPTIONS,
+        probatio.Required("camera_entity_id"): cv.entity_id,
+    }
+)
+@websocket_api.async_response
+async def ws_device_options(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The choices for the settings dialog: ringtones, sound files and Companion app devices."""
+
+    camera_entity_id = msg["camera_entity_id"]
+    if not connection.user.permissions.check_entity(camera_entity_id, POLICY_READ):
+        raise Unauthorized(entity_id=camera_entity_id)
+
+    try:
+        ringtones = [
+            {"id": ringtone.ringtone_id, "name": ringtone.name}
+            for ringtone in await async_ringtones(async_get_protect_api(hass, camera_entity_id))
+        ]
+    except DoorEntryError as err:
+        _LOGGER.debug("No ringtones for %s: %s", camera_entity_id, err)
+        ringtones = []
+
+    connection.send_result(
+        msg["id"],
+        {
+            "ringtones": ringtones,
+            "sound_files": await hass.async_add_executor_job(_sound_files, hass.config.path("www")),
+            "companion_devices": [
+                {"id": device.device_id, "name": device.name, "android": device.android}
+                for device in async_companion_devices(hass)
+            ],
+        },
+    )
+
+
+def _sound_files(www: str) -> list[str]:
+    """Sound files in config/www (and its folders, but not HACS's community folder), as /local URLs."""
+
+    root = Path(www)
+    if not root.is_dir():
+        return []
+    files = []
+    for path in root.rglob("*"):
+        relative = path.relative_to(root)
+        if relative.parts[0] == "community" or len(relative.parts) > 4:
+            continue
+        if path.is_file() and path.suffix.lower() in SOUND_FILE_EXTENSIONS:
+            files.append("/local/" + relative.as_posix())
+    return sorted(files, key=str.casefold)[:200]
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): WS_TYPE_DEVICE_CHECK_WAKE,
+        probatio.Required("device_key"): DEVICE_KEY,
+    }
+)
+@callback
+def ws_device_check_wake(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Check this device's auto-wake settings, then wake it as a test (a subscription)."""
+
+    if (devices := _device_settings(hass)) is None:
+        _not_loaded(connection, msg["id"])
+        return
+    msg_id = msg["id"]
+    open_ = True
+
+    @callback
+    def send(data: dict[str, Any]) -> None:
+        if open_:
+            connection.send_message(websocket_api.event_message(msg_id, data))
+
+    @callback
+    def unsubscribe() -> None:
+        # The screen going off can close the connection: the test carries on, and saves its result.
+        nonlocal open_
+        open_ = False
+
+    connection.subscriptions[msg_id] = unsubscribe
+    connection.send_result(msg_id)
+    hass.config_entries.async_loaded_entries(DOMAIN)[0].async_create_background_task(
+        hass, devices.async_check_wake(msg["device_key"], send), f"{DOMAIN} check wake"
+    )

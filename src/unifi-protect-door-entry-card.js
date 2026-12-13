@@ -48,16 +48,24 @@
 // dependency on a CDN.
 import { LitElement, html, css } from "lit";
 import pako from "pako";
+import {
+  INTEGRATION_DOMAIN,
+  MDI_COG,
+  PACKAGE_CAMERA_DEFAULT_POSITION,
+  PACKAGE_CAMERA_POSITIONS,
+  getDeviceKey,
+  legacySettings,
+  loadDeviceSettings,
+  playChime,
+  preloadChime,
+  saveDeviceSettings,
+} from "./settings.js";
 
 // Data channel logging in the browser console: set true when debugging the handshake.
 const DEBUG_DATACHANNELS = false;
 const TRACE_DATACHANNELS = false;
-const IDLE_TIMEOUT = 120000;
 const DOORBELL_CHIME_WINDOW_MS = 30000;
-const INTEGRATION_DOMAIN = "unifi_protect_door_entry";
 const WS_TYPE_WEBRTC_BOOTSTRAP = `${INTEGRATION_DOMAIN}/webrtc/bootstrap`;
-const PACKAGE_CAMERA_POSITIONS = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
-const PACKAGE_CAMERA_DEFAULT_POSITION = 'bottom-right';
 
 class UnifiProtectDoorEntryCard extends LitElement {
 
@@ -72,6 +80,8 @@ class UnifiProtectDoorEntryCard extends LitElement {
       _config: {},
       upCamera: {},
       livestreamStarted: {},
+      _deviceSettings: { state: true },
+      _settingsOpen: { state: true },
     };
   }
 
@@ -206,7 +216,9 @@ class UnifiProtectDoorEntryCard extends LitElement {
     this.uiStateholder.lastInteractionTimeout = window.setTimeout(() => {
       let utc = Date.now();
       const callActive = this.uiStateholder.hookState == HOOK_STATE.OFF || this.webrtcStateholder.localAudioEnabled;
-      if (!callActive && utc - this.uiStateholder.lastInteractionUtc >= IDLE_TIMEOUT) {
+      const idleTimeoutMs = this.getSettings().idle_timeout * 1000;
+      if (!callActive && !this._settingsOpen && idleTimeoutMs > 0
+        && utc - this.uiStateholder.lastInteractionUtc >= idleTimeoutMs) {
         // A full page load (rather than in-app navigation) also tears down the WebRTC connection.
         document.location.href = this.getIdleReturnPath();
       }
@@ -217,31 +229,106 @@ class UnifiProtectDoorEntryCard extends LitElement {
 
   }
 
-  /**
-   * Where to go after IDLE_TIMEOUT without interaction. The 'idle_return_path' config option is either:
-   * - a path, used on every device: idle_return_path: /ground-floor
-   * - a map from browser_mod browser ID to path, with an optional 'default':
-   *     idle_return_path:
-   *       Panel 0: /ground-floor
-   *       Panel 1: /1st-floor
-   *       default: /
-   */
+  /** Where to go when left idle: this device's setting. */
   getIdleReturnPath() {
-    const option = this._config && this._config.idle_return_path;
-    if (!option) {
-      return '/';
+    return this.getSettings().idle_return_path || '/';
+  }
+
+  /**
+   * This device's settings (see settings.js): as saved in Home Assistant, or until they are, from the
+   * card's YAML options.
+   */
+  getSettings() {
+    return this._deviceSettings || legacySettings(this._config);
+  }
+
+  /** Load this device's settings from Home Assistant, once. */
+  loadDeviceSettings() {
+    if (this._deviceSettingsRequested || !this.hass) {
+      return;
     }
-    if (typeof option == 'string') {
-      return option;
+    this._deviceSettingsRequested = true;
+    this._deviceKey = getDeviceKey();
+    if (!this._deviceKey) {
+      return;
     }
-    let browserId = null;
-    try {
-      browserId = window.localStorage.getItem('browser_mod-browser-id');
+    loadDeviceSettings(this.hass, this._deviceKey)
+      .then(settings => {
+        if (settings) {
+          this._deviceSettings = settings;
+          this.deviceSettingsChanged();
+          this.reportCardPath(settings);
+        }
+        else {
+          preloadChime(this.hass, this.getSettings().chime, this._config.camera_entity_id);
+        }
+      })
+      .catch(error => {
+        // The integration isn't loaded, or is older: use the card's options.
+        console.warn("unifi-protect-door-entry-card.loadDeviceSettings - using the card's options: ", error);
+      });
+  }
+
+  deviceSettingsChanged() {
+    preloadChime(this.hass, this.getSettings().chime, this._config.camera_entity_id);
+    // The package camera may have been turned on.
+    this.requestUpdate();
+  }
+
+  /**
+   * A device that's woken on a ring is woken to the dashboard its card was on when its settings were
+   * saved. Keep that up to date if the card wasn't on a dashboard then.
+   */
+  reportCardPath(settings) {
+    if ((settings.auto_wake || settings.wake_on_motion) && !settings.card_path) {
+      saveDeviceSettings(this.hass, this._deviceKey, {
+        ...settings,
+        card_path: window.location.pathname,
+        camera_entity_id: settings.camera_entity_id || this._config.camera_entity_id,
+      })
+        .then(saved => { this._deviceSettings = saved; })
+        .catch(() => {});
     }
-    catch (e) {
-      // localStorage unavailable: fall through to the default.
+  }
+
+  openSettings(ev) {
+    ev.stopPropagation();
+    this.uiStateholder.lastInteractionUtc = Date.now();
+    if (!this._deviceKey) {
+      this._deviceKey = getDeviceKey();
     }
-    return (browserId && option[browserId]) || option.default || '/';
+    if (!this._deviceKey) {
+      window.alert("This browser can't keep settings (its local storage is unavailable).");
+      return;
+    }
+    this._settingsOpen = true;
+  }
+
+  /** The card's title, with the settings button at its far right. */
+  renderHeader(title) {
+    return html`
+      <div class="card-header-row">
+        <h1>${title}</h1>
+        <div class="settings-button" title="Settings for this device" @click=${(ev) => this.openSettings(ev)}>
+          <ha-svg-icon .path=${MDI_COG}></ha-svg-icon>
+        </div>
+      </div>
+    `;
+  }
+
+  renderSettings() {
+    return html`
+      ${this._settingsOpen ? html`
+        <unifi-protect-door-entry-settings
+          .hass=${this.hass}
+          .cameraEntityId=${this._config.camera_entity_id}
+          .deviceKey=${this._deviceKey}
+          .settings=${this.getSettings()}
+          @settings-saved=${(ev) => { this._deviceSettings = ev.detail; this.deviceSettingsChanged(); }}
+          @closed=${() => { this._settingsOpen = false; this.uiStateholder.lastInteractionUtc = Date.now(); }}
+        ></unifi-protect-door-entry-settings>
+      ` : ''}
+    `;
   }
 
   render() {
@@ -250,6 +337,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
       return html``;
     }
     const hass = this.hass;
+    this.loadDeviceSettings();
 
     // Ensure we are configured correctly.
     if (!this.configStateholder.isLoaded()) {
@@ -335,7 +423,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
     return html`
       <ha-card>
           <div class="card-content">
-            <h1>${cameraName}</h1>
+            ${this.renderHeader(cameraName)}
             <div class="content-container">
 
               <div class="livestream-container" style="width: 100%">
@@ -386,6 +474,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
             <progress id="local-audio-level" value="0" max="100"></progress>
           </div>
           -->
+          ${this.renderSettings()}
         </ha-card>
     `;
   }
@@ -409,11 +498,11 @@ class UnifiProtectDoorEntryCard extends LitElement {
   }
 
   isPackageCameraEnabled() {
-    return !!(this._config && this._config.show_package_camera);
+    return !!this.getSettings().show_package_camera;
   }
 
   getPackageCameraPosition() {
-    const position = this._config && this._config.package_camera_position;
+    const position = this.getSettings().package_camera_position;
     return PACKAGE_CAMERA_POSITIONS.includes(position) ? position : PACKAGE_CAMERA_DEFAULT_POSITION;
   }
 
@@ -469,27 +558,17 @@ class UnifiProtectDoorEntryCard extends LitElement {
 
   playDoorbell() {
 
-    // The chime is optional: the 'doorbell_sound_url' config option, e.g. /local/doorbell.mp3.
-    // Add ?v=2 etc. to the URL when the file changes, so tablets don't keep a cached copy.
-    const soundUrl = this._config && this._config.doorbell_sound_url;
-    if (!soundUrl) {
-      return;
-    }
-
-    // A standalone Audio object rather than an <audio> element, so it can play while the card is
-    // still showing its "connecting" placeholder.
-    if (!this.doorbellAudio || this.doorbellAudioUrl != soundUrl) {
-      this.doorbellAudio = new Audio(soundUrl);
-      this.doorbellAudioUrl = soundUrl;
-    }
-    this.doorbellAudio.currentTime = 0;
-    this.doorbellAudio.play()
-      .then(() => {
-        this.logToHomeAssistant('info', 'Doorbell chime playing');
+    // This device's chime (see settings.js): none, built in, a doorbell ringtone or a sound file.
+    const chime = this.getSettings().chime;
+    playChime(this.hass, chime, this._config.camera_entity_id)
+      .then(played => {
+        if (played) {
+          this.logToHomeAssistant('info', 'Doorbell chime playing');
+        }
       })
       .catch(error => {
         // NotAllowedError: the browser's autoplay policy blocked audio before any user interaction.
-        // NotSupportedError / network errors: the sound file couldn't be loaded.
+        // NotSupportedError / network errors: the sound couldn't be loaded.
         console.warn("unifi-protect-door-entry-card.playDoorbell - unable to play doorbell chime: ", error);
         this.logToHomeAssistant('warning', `Doorbell chime failed: ${error.name}: ${error.message}`);
       });
@@ -769,7 +848,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
     return html`
       <ha-card>
         <div class="card-content">
-          <h1>${title}</h1>
+          ${this.renderHeader(title)}
           <div class="content-container">
             <div class="livestream-container" style="width: 100%">
               <ha-icon class="livestream-placeholder" icon="mdi:camera-off-outline"></ha-icon>
@@ -778,6 +857,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
             <div class="serverstate-error-feedback">${feedback}</div>
           </div>
         </div>
+        ${this.renderSettings()}
       </ha-card>
     `;
 
@@ -2054,6 +2134,29 @@ class UnifiProtectDoorEntryCard extends LitElement {
         margin-top: 0;
       }
 
+      .card-header-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .card-header-row h1 {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .settings-button {
+        flex: none;
+        padding: 8px;
+        line-height: 0;
+        color: var(--secondary-text-color);
+        cursor: pointer;
+        border-radius: 50%;
+        --mdc-icon-size: 22px;
+      }
+      .settings-button:hover {
+        background-color: rgba(127, 127, 127, 0.15);
+      }
+
       .serverstate-error-message {
         text-align: center;
       }
@@ -2472,25 +2575,25 @@ const BINME_BINARY = 3;
 customElements.define("unifi-protect-door-entry-card", UnifiProtectDoorEntryCard);
 
 
-const MDI_DELETE = "M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z";
-
 const EDITOR_LABELS = {
   title: "Title (leave blank to use the camera name)",
   camera_entity_id: "Camera",
   door_release_entity_id: "Door release switch",
   preview_when_motion_detected: "Show live preview when motion is detected",
-  show_package_camera: "Show package camera",
-  package_camera_position: "Package camera position",
-  doorbell_sound_url: "Doorbell chime sound URL, e.g. /local/doorbell.mp3 (blank for none)",
-  idle_default_path: "Return to this page after 2 minutes idle (default: /)",
-  browser: "Tablet (browser_mod browser ID)",
-  path: "Return path",
 };
 
+const EDITOR_SCHEMA = [
+  { name: "title", selector: { text: {} } },
+  { name: "camera_entity_id", required: true, selector: { entity: { filter: { domain: "camera", integration: "unifiprotect" } } } },
+  { name: "door_release_entity_id", required: true, selector: { entity: { filter: { domain: ["switch", "input_boolean"] } } } },
+  { name: "preview_when_motion_detected", selector: { boolean: {} } },
+];
+
 /**
- * Visual editor for the card. The main settings use HA's own ha-form. 'idle_return_path' is edited as a
- * default path plus a list of per-tablet overrides, and saved back as a plain string when there are no
- * overrides, or as a { browserId: path, default: path } map when there are.
+ * Visual editor for the card. The package camera, chime, idle page and waking are set on each device,
+ * with the settings button on the card. The card's old options for those (show_package_camera,
+ * package_camera_position, doorbell_sound_url, idle_return_path) are kept if present: they're used on
+ * devices whose settings haven't been saved yet.
  */
 class UnifiProtectDoorEntryEditor extends LitElement {
 
@@ -2498,194 +2601,46 @@ class UnifiProtectDoorEntryEditor extends LitElement {
     return {
       hass: {},
       _config: { state: true },
-      _idleRows: { state: true },
     };
   }
 
   constructor() {
     super();
     this._config = {};
-    this._idleRows = [];
-    this._lastEmittedConfig = null;
     this._computeLabel = (schema) => EDITOR_LABELS[schema.name] ?? schema.name;
   }
 
   setConfig(config) {
     this._config = config || {};
-    // Only rebuild the rows when the config came from outside (YAML mode, first load), so a row the user
-    // is still filling in (no browser ID yet) isn't thrown away when our own change echoes back.
-    if (this._lastEmittedConfig !== config) {
-      const option = this._config.idle_return_path;
-      this._idleRows = (option && typeof option == 'object')
-        ? Object.entries(option).filter(([key]) => key != 'default').map(([browser, path]) => ({ browser, path }))
-        : [];
-    }
-  }
-
-  get _mainSchema() {
-    return [
-      { name: "title", selector: { text: {} } },
-      { name: "camera_entity_id", required: true, selector: { entity: { filter: { domain: "camera", integration: "unifiprotect" } } } },
-      { name: "door_release_entity_id", required: true, selector: { entity: { filter: { domain: ["switch", "input_boolean"] } } } },
-      { name: "preview_when_motion_detected", selector: { boolean: {} } },
-      { name: "show_package_camera", selector: { boolean: {} } },
-      ...(this._config.show_package_camera ? [{
-        name: "package_camera_position",
-        selector: {
-          select: {
-            mode: "dropdown",
-            options: [
-              { value: "top-left", label: "Top left" },
-              { value: "top-right", label: "Top right" },
-              { value: "bottom-left", label: "Bottom left" },
-              { value: "bottom-right", label: "Bottom right" },
-            ],
-          },
-        },
-      }] : []),
-      { name: "doorbell_sound_url", selector: { text: {} } },
-      { name: "idle_default_path", selector: { text: {} } },
-    ];
-  }
-
-  get _rowSchema() {
-    return [{
-      type: "grid",
-      name: "",
-      schema: [
-        { name: "browser", selector: { select: { options: this._browserIds(), custom_value: true, mode: "dropdown" } } },
-        { name: "path", selector: { text: {} } },
-      ],
-    }];
-  }
-
-  /** Browser IDs registered with browser_mod (each browser_mod device is named after its browser ID). */
-  _browserIds() {
-    if (!this.hass || !this.hass.entities) {
-      return [];
-    }
-    const ids = new Set();
-    for (const entity of Object.values(this.hass.entities)) {
-      if (entity.platform != 'browser_mod' || !entity.device_id) {
-        continue;
-      }
-      const device = this.hass.devices && this.hass.devices[entity.device_id];
-      if (device && device.name) {
-        ids.add(device.name);
-      }
-    }
-    return [...ids].sort();
-  }
-
-  _idleDefaultPath() {
-    const option = this._config.idle_return_path;
-    if (typeof option == 'string') {
-      return option;
-    }
-    return (option && option.default) || "";
   }
 
   render() {
     if (!this.hass) {
       return html``;
     }
-
-    const mainData = { ...this._config, idle_default_path: this._idleDefaultPath() };
-    if (mainData.show_package_camera && !mainData.package_camera_position) {
-      mainData.package_camera_position = PACKAGE_CAMERA_DEFAULT_POSITION;
-    }
-    delete mainData.idle_return_path;
-
     return html`
       <ha-form
         .hass=${this.hass}
-        .data=${mainData}
-        .schema=${this._mainSchema}
+        .data=${this._config}
+        .schema=${EDITOR_SCHEMA}
         .computeLabel=${this._computeLabel}
-        @value-changed=${this._mainChanged}
+        @value-changed=${this._valueChanged}
       ></ha-form>
-
-      <div class="section-title">Per-tablet return paths</div>
-      <div class="section-help">Overrides the default return page on specific tablets.</div>
-
-      ${this._idleRows.map((row, index) => html`
-        <div class="idle-row">
-          <ha-form
-            .hass=${this.hass}
-            .data=${row}
-            .schema=${this._rowSchema}
-            .computeLabel=${this._computeLabel}
-            @value-changed=${(ev) => this._rowChanged(ev, index)}
-          ></ha-form>
-          <ha-icon-button
-            .label=${"Remove"}
-            .path=${MDI_DELETE}
-            @click=${() => this._removeRow(index)}
-          ></ha-icon-button>
-        </div>
-      `)}
-
-      <ha-button @click=${this._addRow}>Add tablet</ha-button>
+      <div class="help">
+        The package camera, chime, idle timeout and waking the screen on a ring are set on each device,
+        with the settings button at the right of the card's title.
+      </div>
     `;
   }
 
-  _mainChanged(ev) {
+  _valueChanged(ev) {
     ev.stopPropagation();
-    const value = { ...ev.detail.value };
-    const idleDefaultPath = value.idle_default_path;
-    delete value.idle_default_path;
-    this._emit(value, idleDefaultPath, this._idleRows);
-  }
-
-  _rowChanged(ev, index) {
-    ev.stopPropagation();
-    const rows = [...this._idleRows];
-    rows[index] = { browser: ev.detail.value.browser ?? "", path: ev.detail.value.path ?? "" };
-    this._idleRows = rows;
-    this._emit(this._config, this._idleDefaultPath(), rows);
-  }
-
-  _addRow() {
-    this._idleRows = [...this._idleRows, { browser: "", path: "" }];
-  }
-
-  _removeRow(index) {
-    const rows = this._idleRows.filter((_, i) => i != index);
-    this._idleRows = rows;
-    this._emit(this._config, this._idleDefaultPath(), rows);
-  }
-
-  /** Rebuild the config from the form values and tell the dashboard editor. */
-  _emit(baseConfig, idleDefaultPath, rows) {
-    const config = { ...baseConfig };
-    delete config.idle_return_path;
-
-    if (!config.show_package_camera) {
-      delete config.package_camera_position;
-    }
-
+    const config = { ...ev.detail.value };
     for (const key of ['title', 'camera_entity_id', 'door_release_entity_id']) {
       if (config[key] === "" || config[key] == null) {
         delete config[key];
       }
     }
-
-    const overrides = rows.filter(row => row.browser && row.path);
-    if (overrides.length) {
-      const map = {};
-      for (const row of overrides) {
-        map[row.browser] = row.path;
-      }
-      if (idleDefaultPath) {
-        map.default = idleDefaultPath;
-      }
-      config.idle_return_path = map;
-    }
-    else if (idleDefaultPath) {
-      config.idle_return_path = idleDefaultPath;
-    }
-
-    this._lastEmittedConfig = config;
     this._config = config;
     const event = new Event("config-changed", { bubbles: true, composed: true });
     event.detail = { config };
@@ -2694,26 +2649,10 @@ class UnifiProtectDoorEntryEditor extends LitElement {
 
   static get styles() {
     return css`
-      .section-title {
-        margin-top: 24px;
-        font-weight: 500;
-      }
-      .section-help {
+      .help {
+        margin-top: 16px;
         color: var(--secondary-text-color);
         font-size: 0.9em;
-        margin-bottom: 8px;
-      }
-      .idle-row {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin-bottom: 8px;
-      }
-      .idle-row ha-form {
-        flex: 1;
-      }
-      ha-button {
-        margin-top: 8px;
       }
     `;
   }

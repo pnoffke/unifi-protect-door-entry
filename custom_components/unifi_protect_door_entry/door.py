@@ -1,4 +1,4 @@
-"""A door: releases it for allowed NFC tags and for the card, and makes sure it locks again.
+"""A door: releases it for allowed NFC tags, fingerprints and the card, and makes sure it locks.
 
 A release turns the door release entity (a switch or input_boolean) on. It ends one of two ways,
 as set for the door:
@@ -11,8 +11,8 @@ Then it checks the release really is off: Z-Wave relays are polled, because a lo
 otherwise leave Home Assistant showing a state the relay isn't in. If it can't confirm the release
 is off, it sends a critical alert.
 
-A new release (another NFC scan, or the card's button) while one is in progress starts again,
-so a scan is never ignored.
+A new release (another scan, or the card's button) while one is in progress starts again, so a
+scan is never ignored.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import (
@@ -47,8 +47,13 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    ATTR_ULP_ID,
     CONF_CAMERA_ENTITY_ID,
+    CONF_FINGERPRINT_USERS,
     CONF_NFC_TAGS,
+    CONF_NOTIFY_FAILURE,
+    CONF_NOTIFY_FINGERPRINT,
+    CONF_NOTIFY_NFC,
     CONF_NOTIFY_SERVICES,
     CONF_RELEASE_ENTITY_ID,
     CONF_RELEASE_MODE,
@@ -56,9 +61,14 @@ from .const import (
     DEFAULT_RELEASE_SECONDS,
     DOMAIN,
     EVENT_DOOR,
+    EVENT_ENTITY_FINGERPRINT,
+    EVENT_ENTITY_NFC,
     EVENT_TYPE_REFUSED,
     EVENT_TYPE_RELEASE_FAILED,
     EVENT_TYPE_RELEASED,
+    FINGERPRINT_EVENT_TYPE_IDENTIFIED,
+    FINGERPRINT_EVENT_TYPE_NOT_IDENTIFIED,
+    METHOD_FINGERPRINT,
     METHOD_NFC,
     NFC_ATTR_FULL_NAME,
     NFC_ATTR_NFC_ID,
@@ -66,12 +76,16 @@ from .const import (
     NFC_EVENT_TYPE_SCANNED,
     NFC_USER_STATUS_ACTIVE,
     REFUSED_NOT_ALLOWED,
+    REFUSED_NOT_IDENTIFIED,
     REFUSED_USER_NOT_ACTIVE,
     RELEASE_MODE_RELAY,
     RELEASE_MODE_TIMER,
 )
-from .protect import async_get_nfc_event_entity_id
+from .protect import async_get_event_entity_id
 from .webrtc_client import WebrtcSessions
+
+if TYPE_CHECKING:
+    from .devices import DeviceSettings
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -102,10 +116,15 @@ class DoorConfig:
     release_mode: str
     release_seconds: float
     nfc_tags: frozenset[str]
-    notify_services: tuple[str, ...]
+    fingerprint_users: frozenset[str]
+    notify_nfc: tuple[str, ...]
+    notify_fingerprint: tuple[str, ...]
+    notify_failure: tuple[str, ...]
 
     @classmethod
     def from_data(cls, data: Mapping[str, Any]) -> DoorConfig:
+        # Doors set up before 0.3.0 have one list of phones, for NFC entries and failures.
+        legacy_notify = data.get(CONF_NOTIFY_SERVICES, ())
         return cls(
             name=data[CONF_NAME],
             camera_entity_id=data[CONF_CAMERA_ENTITY_ID],
@@ -113,7 +132,10 @@ class DoorConfig:
             release_mode=data.get(CONF_RELEASE_MODE, RELEASE_MODE_TIMER),
             release_seconds=float(data.get(CONF_RELEASE_SECONDS, DEFAULT_RELEASE_SECONDS)),
             nfc_tags=frozenset(data.get(CONF_NFC_TAGS, ())),
-            notify_services=tuple(data.get(CONF_NOTIFY_SERVICES, ())),
+            fingerprint_users=frozenset(data.get(CONF_FINGERPRINT_USERS, ())),
+            notify_nfc=tuple(data.get(CONF_NOTIFY_NFC, legacy_notify)),
+            notify_fingerprint=tuple(data.get(CONF_NOTIFY_FINGERPRINT, ())),
+            notify_failure=tuple(data.get(CONF_NOTIFY_FAILURE, legacy_notify)),
         )
 
 
@@ -121,6 +143,7 @@ class DoorConfig:
 class DoorEntryData:
     """The config entry's runtime data."""
 
+    device_settings: DeviceSettings
     sessions: WebrtcSessions = field(default_factory=WebrtcSessions)
     doors: dict[str, Door] = field(default_factory=dict)
 
@@ -146,22 +169,29 @@ class Door:
 
     @callback
     def async_start(self) -> None:
-        """Start listening for NFC scans."""
+        """Start listening for NFC and fingerprint scans."""
 
-        if not self.config.nfc_tags:
-            return
-        nfc_entity_id = async_get_nfc_event_entity_id(self.hass, self.config.camera_entity_id)
-        if nfc_entity_id is None:
+        if self.config.nfc_tags:
+            self._async_listen(EVENT_ENTITY_NFC, "NFC tags", self._async_nfc_scanned)
+        if self.config.fingerprint_users:
+            self._async_listen(
+                EVENT_ENTITY_FINGERPRINT, "fingerprints", self._async_fingerprint_read
+            )
+
+    @callback
+    def _async_listen(self, key: str, what: str, action: Any) -> None:
+        entity_id = async_get_event_entity_id(self.hass, self.config.camera_entity_id, key)
+        if entity_id is None:
             _LOGGER.warning(
-                "%s: NFC tags are selected, but %s has no NFC event entity in the UniFi Protect "
-                "integration, so scans can't release the door",
+                "%s: %s are selected, but %s has no %s event entity in the UniFi Protect "
+                "integration, so they can't release the door",
                 self.config.name,
+                what,
                 self.config.camera_entity_id,
+                key,
             )
             return
-        self._unsubs.append(
-            async_track_state_change_event(self.hass, nfc_entity_id, self._async_nfc_scanned)
-        )
+        self._unsubs.append(async_track_state_change_event(self.hass, entity_id, action))
 
     async def async_stop(self) -> None:
         """Stop listening, and don't leave the door released."""
@@ -172,11 +202,12 @@ class Door:
         if self._async_cancel_release():
             await self._async_turn_off(Context())
 
-    @callback
-    def _async_nfc_scanned(self, event: Event[EventStateChangedData]) -> None:
+    @staticmethod
+    def _new_event(event: Event[EventStateChangedData]) -> Any:
+        """The event entity's new state if it's a new event: not restored, nor coming back."""
+
         old_state = event.data["old_state"]
         new_state = event.data["new_state"]
-        # Ignore the event entity being restored or coming back, which isn't a new scan.
         if (
             old_state is None
             or new_state is None
@@ -184,27 +215,26 @@ class Door:
             or new_state.state == STATE_UNAVAILABLE
             or new_state.state == old_state.state
             or new_state.attributes.get("restored")
-            or new_state.attributes.get("event_type") != NFC_EVENT_TYPE_SCANNED
         ):
+            return None
+        return new_state
+
+    @callback
+    def _async_nfc_scanned(self, event: Event[EventStateChangedData]) -> None:
+        state = self._new_event(event)
+        if state is None or state.attributes.get("event_type") != NFC_EVENT_TYPE_SCANNED:
             return
 
-        nfc_id = new_state.attributes.get(NFC_ATTR_NFC_ID) or ""
-        name = new_state.attributes.get(NFC_ATTR_FULL_NAME) or None
-        context = Context(parent_id=new_state.context.id)
-
+        nfc_id = state.attributes.get(NFC_ATTR_NFC_ID) or ""
+        name = state.attributes.get(NFC_ATTR_FULL_NAME) or None
+        context = Context(parent_id=state.context.id)
         if nfc_id not in self.config.nfc_tags:
             reason = REFUSED_NOT_ALLOWED
-        elif new_state.attributes.get(NFC_ATTR_USER_STATUS) != NFC_USER_STATUS_ACTIVE:
+        elif state.attributes.get(NFC_ATTR_USER_STATUS) != NFC_USER_STATUS_ACTIVE:
             # Removed from UniFi Protect, or its user deactivated there, since it was selected.
             reason = REFUSED_USER_NOT_ACTIVE
         else:
-            _LOGGER.info("%s: releasing for %s's NFC tag", self.config.name, name or nfc_id)
-            self._async_cancel_release()
-            self._task = self._entry.async_create_background_task(
-                self.hass,
-                self._async_release_for_nfc(name, nfc_id, context),
-                f"{DOMAIN} {self.config.name} NFC release",
-            )
+            self._async_start_scan_release(METHOD_NFC, name, context, nfc_id=nfc_id)
             return
 
         _LOGGER.info(
@@ -218,14 +248,81 @@ class Door:
             EVENT_TYPE_REFUSED, context, method=METHOD_NFC, name=name, nfc_id=nfc_id, reason=reason
         )
 
-    async def _async_release_for_nfc(self, name: str | None, nfc_id: str, context: Context) -> None:
+    @callback
+    def _async_fingerprint_read(self, event: Event[EventStateChangedData]) -> None:
+        state = self._new_event(event)
+        if state is None:
+            return
+        event_type = state.attributes.get("event_type")
+        context = Context(parent_id=state.context.id)
+        if event_type == FINGERPRINT_EVENT_TYPE_NOT_IDENTIFIED:
+            _LOGGER.info("%s: refused a fingerprint that wasn't identified", self.config.name)
+            self._async_fire(
+                EVENT_TYPE_REFUSED,
+                context,
+                method=METHOD_FINGERPRINT,
+                reason=REFUSED_NOT_IDENTIFIED,
+            )
+            return
+        if event_type != FINGERPRINT_EVENT_TYPE_IDENTIFIED:
+            return
+
+        ulp_id = state.attributes.get(ATTR_ULP_ID) or ""
+        name = state.attributes.get(NFC_ATTR_FULL_NAME) or None
+        if ulp_id not in self.config.fingerprint_users:
+            reason = REFUSED_NOT_ALLOWED
+        elif state.attributes.get(NFC_ATTR_USER_STATUS) != NFC_USER_STATUS_ACTIVE:
+            reason = REFUSED_USER_NOT_ACTIVE
+        else:
+            self._async_start_scan_release(METHOD_FINGERPRINT, name, context, ulp_id=ulp_id)
+            return
+
+        _LOGGER.info(
+            "%s: refused %s's fingerprint: %s", self.config.name, name or ulp_id, reason
+        )
+        self._async_fire(
+            EVENT_TYPE_REFUSED,
+            context,
+            method=METHOD_FINGERPRINT,
+            name=name,
+            ulp_id=ulp_id,
+            reason=reason,
+        )
+
+    @callback
+    def _async_start_scan_release(
+        self, method: str, name: str | None, context: Context, **ids: str
+    ) -> None:
+        what = "NFC tag" if method == METHOD_NFC else "fingerprint"
+        _LOGGER.info("%s: releasing for %s's %s", self.config.name, name or "someone", what)
+        self._async_cancel_release()
+        self._task = self._entry.async_create_background_task(
+            self.hass,
+            self._async_release_for_scan(method, name, context, ids),
+            f"{DOMAIN} {self.config.name} {method} release",
+        )
+
+    async def _async_release_for_scan(
+        self, method: str, name: str | None, context: Context, ids: dict[str, str]
+    ) -> None:
         try:
             await self._async_switch(SERVICE_TURN_ON, context)
         except HomeAssistantError as err:
             _LOGGER.error("%s: couldn't release the door: %s", self.config.name, err)
             return
-        self._async_fire(EVENT_TYPE_RELEASED, context, method=METHOD_NFC, name=name, nfc_id=nfc_id)
-        self._async_notify(f"{name or 'Someone'} opened the door with an NFC tag.", context)
+        self._async_fire(EVENT_TYPE_RELEASED, context, method=method, name=name, **ids)
+        if method == METHOD_NFC:
+            self._async_notify(
+                self.config.notify_nfc,
+                f"{name or 'Someone'} opened the door with an NFC tag.",
+                context,
+            )
+        else:
+            self._async_notify(
+                self.config.notify_fingerprint,
+                f"{name or 'Someone'} opened the door with their fingerprint.",
+                context,
+            )
         await self._async_finish(context)
 
     async def async_release(
@@ -339,6 +436,7 @@ class Door:
         )
         self._async_fire(EVENT_TYPE_RELEASE_FAILED, context)
         self._async_notify(
+            self.config.notify_failure,
             "The door release didn't confirm it turned off. Check the door.",
             context,
             critical=True,
@@ -382,23 +480,30 @@ class Door:
         )
 
     @callback
-    def _async_notify(self, message: str, context: Context, *, critical: bool = False) -> None:
-        """Notify the door's phones, in the background so it never delays the door."""
+    def _async_notify(
+        self,
+        services: tuple[str, ...],
+        message: str,
+        context: Context,
+        *,
+        critical: bool = False,
+    ) -> None:
+        """Notify phones, in the background so it never delays the door."""
 
-        if self.config.notify_services:
+        if services:
             self._entry.async_create_background_task(
                 self.hass,
-                self._async_send_notifications(message, context, critical),
+                self._async_send_notifications(services, message, context, critical),
                 f"{DOMAIN} {self.config.name} notify",
             )
 
     async def _async_send_notifications(
-        self, message: str, context: Context, critical: bool
+        self, services: tuple[str, ...], message: str, context: Context, critical: bool
     ) -> None:
         data: dict[str, Any] = {"title": self.config.name, "message": message}
         if critical:
             data["data"] = CRITICAL_PUSH_DATA
-        for service in self.config.notify_services:
+        for service in services:
             if not self.hass.services.has_service("notify", service):
                 _LOGGER.warning(
                     "%s: can't notify notify.%s: it doesn't exist", self.config.name, service

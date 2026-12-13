@@ -15,15 +15,17 @@ UniFi Protect app does, so video starts quickly and talking to a visitor feels l
 - Low-latency live video from the doorbell, connected directly between the browser and the console
 - Two-way audio: press to talk to the visitor
 - A door release button for any `switch` or `input_boolean`
-- NFC entry: scanning a tag registered in UniFi Protect releases the door, for the tags you choose
+- NFC and fingerprint entry: scanning a tag registered in UniFi Protect, or a fingerprint the
+  doorbell recognises, releases the door, for the tags and people you choose
 - Makes sure the door locks again: checks the release turned off, polls Z-Wave relays to confirm it,
   and sends a critical alert to your phones if it can't
 - Works with a relay's own auto turn-off timer, or times the release itself
-- The package camera (G4 Doorbell Pro) as a picture-in-picture view
-- Optional doorbell chime on the tablet when someone rings
+- Settings for each device, made on the card itself: the package camera (G4 Doorbell Pro) as a
+  picture-in-picture view, a chime (the doorbell's own UniFi Protect ringtones, built-in chimes or
+  your sound files), and the dashboard to return to when left idle
+- Wakes Android wall tablets and phones and opens the card when someone rings (or on motion), with
+  a check that the device is set up for it
 - Optional live preview when motion is detected
-- Returns the tablet to another dashboard after two minutes idle, per tablet if you use
-  [browser_mod](https://github.com/thomasloven/hass-browser_mod)
 - Works for non-admin users, such as a wall tablet's own account
 
 ## Requirements
@@ -59,15 +61,19 @@ On the integration's page, choose **Add door**, then:
    parameter 2), choose **The relay's own auto turn-off timer ends it** and set the release time to
    the relay's: the relay then ends every release, even if Home Assistant stops responding. If the
    relay hasn't turned off 3 seconds after the release time, Home Assistant turns it off.
-2. **Access and notifications:** tick the NFC tags that open the door. They're listed with the
-   people they're registered to in UniFi Protect. Then tick the phones to notify (Home Assistant
-   Companion app): they're told who opened the door with an NFC tag, and get a critical alert if
-   the release doesn't confirm it turned off.
+2. **Access:** under **NFC tags**, tick the tags that open the door. They're listed with the
+   people they're registered to in UniFi Protect. Under **Fingerprints** (on doorbells with a
+   fingerprint reader), tick the people whose fingerprints open it. Register fingerprints in UniFi
+   Protect.
+3. **Notifications:** for each phone with the Home Assistant Companion app, choose whether it's
+   told who opened the door with an NFC tag, a fingerprint, both, or nothing. Every phone told
+   about either also gets a critical alert if the release doesn't confirm it turned off.
 
 To change a door's settings later, choose **Reconfigure** on it.
 
-A scan opens the door only if the tag is ticked **and** its user is still active in UniFi Protect,
-so removing a tag or deactivating a user in UniFi Protect stops it working straight away.
+A scan opens the door only if the tag or person is ticked **and** the person is still active in
+UniFi Protect, so removing a tag or deactivating a user in UniFi Protect stops it working straight
+away.
 
 ## Adding the card
 
@@ -77,7 +83,6 @@ Edit a dashboard, add a card and choose **UniFi Protect Door Entry**. Or in YAML
 type: custom:unifi-protect-door-entry-card
 camera_entity_id: camera.front_door_high_resolution_channel
 door_release_entity_id: switch.front_door_release
-doorbell_sound_url: /local/doorbell.mp3
 ```
 
 | Option | Required | Description |
@@ -85,20 +90,33 @@ doorbell_sound_url: /local/doorbell.mp3
 | `camera_entity_id` | Yes | The doorbell's camera entity, from the UniFi Protect integration. |
 | `door_release_entity_id` | Yes | The `switch` or `input_boolean` that releases the door. |
 | `title` | No | The card's title. Defaults to the camera's name. |
-| `doorbell_sound_url` | No | A sound to play when someone rings, e.g. `/local/doorbell.mp3` (a file in your `config/www` folder). Add `?v=2` etc. when you change the file, so tablets don't keep a cached copy. No chime if not set. |
 | `preview_when_motion_detected` | No | Show the live video when motion is detected, not only when someone rings. |
-| `show_package_camera` | No | Show the package camera (G4 Doorbell Pro) as picture-in-picture. |
-| `package_camera_position` | No | `top-left`, `top-right`, `bottom-left` or `bottom-right` (default). |
-| `idle_return_path` | No | The dashboard to return to after two minutes idle. Either a path, or a map from browser_mod browser ID to path with an optional `default`. Defaults to `/`. |
 
-Per-tablet return paths:
+### Settings on each device
 
-```yaml
-idle_return_path:
-  Hall tablet: /ground-floor
-  Landing tablet: /first-floor
-  default: /
-```
+The settings button (⚙) at the right of the card's title sets these for the device it's on. Each
+browser, tablet and phone has its own, saved in Home Assistant:
+
+- **Package camera:** show the G4 Doorbell Pro's package camera as picture-in-picture, and in which
+  corner.
+- **Chime:** what to play when someone rings: one of the doorbell's ringtones from UniFi Protect, a
+  built-in chime, a sound file in your `config/www` folder, or nothing. **Play** tries it.
+- **When idle:** after how many seconds without a tap to go to another page (0 for never), and
+  which page.
+- **Waking** (the Home Assistant Companion app on Android): choose which Companion app device this
+  is, then whether to wake the screen and open this card when the doorbell rings, or also when it
+  detects motion. iOS doesn't let apps wake the screen.
+
+**Check auto-wake settings** checks what waking needs, then tests it: it asks you to turn the screen
+off, wakes it, and confirms it came on. For the checks to see the screen, turn on the Companion
+app's **Interactive** sensor (Companion app settings → Manage sensors); the Do Not Disturb and
+Power save sensors are checked too if they're on. The first time the device is woken, the app asks
+for the **Display over other apps** permission: allow it.
+
+Devices whose settings haven't been saved yet use the card's older options, if it has them:
+`show_package_camera`, `package_camera_position`, `doorbell_sound_url` and `idle_return_path`
+(a path, or a map from [browser_mod](https://github.com/thomasloven/hass-browser_mod) browser ID to
+path). Once every device has saved its settings, you can remove them.
 
 ### The door release
 
@@ -127,8 +145,8 @@ the logbook:
 
 | `type` | When | Other data |
 |---|---|---|
-| `released` | The door was released | `method` (`nfc` or `action`), `name`, `nfc_id` |
-| `refused` | An NFC tag was scanned but didn't open the door | `name`, `nfc_id`, `reason` (`not_allowed` or `user_not_active`) |
+| `released` | The door was released | `method` (`nfc`, `fingerprint` or `action`), `name`, `nfc_id` or `ulp_id` |
+| `refused` | An NFC tag or fingerprint didn't open the door | `method`, `name`, `nfc_id` or `ulp_id`, `reason` (`not_allowed`, `user_not_active` or `not_identified`) |
 | `release_failed` | The release didn't confirm it turned off | |
 
 Each also has `door`, `camera_entity_id` and `release_entity_id`.
@@ -163,7 +181,7 @@ VPN, the same as the UniFi Protect app on a local connection.
 
 ## Development
 
-The card's source is `src/unifi-protect-door-entry-card.js`. It's bundled with its dependencies into
+The card's source is in `src/`: the card, and `settings.js` for its settings dialog. It's bundled with its dependencies into
 `custom_components/unifi_protect_door_entry/frontend/` by Rollup:
 
 ```sh

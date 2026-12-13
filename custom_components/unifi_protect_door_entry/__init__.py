@@ -7,8 +7,11 @@ Each door is a config subentry: its doorbell, door release and release time, the
 open it and the phones to notify.
 
 - door.py:          releasing a door for NFC tags and the card's button, and making sure it locks
+- devices.py:       the card's per-device settings, and waking devices when the doorbell rings
+- companion.py:     Home Assistant Companion app devices, and waking Android ones
+- views.py:         the doorbell's UniFi Protect ringtones, for the card's chime
 - services.py:      the release_door and end_door_release actions, used by the card
-- websocket_api.py: the command the card uses for the WebRTC handshake
+- websocket_api.py: the card's commands: the WebRTC handshake, and its per-device settings
 - webrtc_client.py: the signalling session with the UniFi Protect console
 - protect.py:       finding the Protect camera, its NFC tags and NFC event entity
 - frontend/:        the card, served by this integration and loaded on every dashboard
@@ -16,6 +19,7 @@ open it and the phones to notify.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 
@@ -28,8 +32,10 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
 from .const import CARD_FILENAME, CARD_URL_PATH, DOMAIN, SUBENTRY_TYPE_DOOR
+from .devices import DeviceSettings
 from .door import Door, DoorEntryData
 from .services import async_register_services
+from .views import RingtoneView
 from .websocket_api import async_register_websocket_api
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,11 +51,14 @@ _DATA_CARD_PATH_REGISTERED = f"{DOMAIN}_card_path_registered"
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_register_websocket_api(hass)
     async_register_services(hass)
+    hass.http.register_view(RingtoneView())
     return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: DoorEntryConfigEntry) -> bool:
-    entry.runtime_data = DoorEntryData()
+    device_settings = DeviceSettings(hass, entry)
+    await device_settings.async_load()
+    entry.runtime_data = DoorEntryData(device_settings=device_settings)
     entry.async_on_unload(entry.runtime_data.sessions.async_close_all)
 
     _async_start_doors(hass, entry)
@@ -63,6 +72,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DoorEntryConfigEntry) ->
 
 async def async_unload_entry(hass: HomeAssistant, entry: DoorEntryConfigEntry) -> bool:
     await _async_stop_doors(entry)
+    await entry.runtime_data.device_settings.async_unload()
     return True
 
 
@@ -91,15 +101,20 @@ async def _async_restart_doors(hass: HomeAssistant, entry: DoorEntryConfigEntry)
 async def _async_register_card(hass: HomeAssistant) -> str:
     """Serve the card and load it on every dashboard. Returns the URL it's loaded from."""
 
+    card_path = Path(__file__).parent / "frontend" / CARD_FILENAME
     if not hass.data.get(_DATA_CARD_PATH_REGISTERED):
-        card_path = Path(__file__).parent / "frontend" / CARD_FILENAME
         await hass.http.async_register_static_paths(
             [StaticPathConfig(CARD_URL_PATH, str(card_path), cache_headers=False)]
         )
         hass.data[_DATA_CARD_PATH_REGISTERED] = True
 
-    # The version in the URL makes browsers fetch the new card after an update.
+    # The version and a hash of the card in the URL make browsers fetch the new card after an update.
     integration = await async_get_integration(hass, DOMAIN)
-    card_url = f"{CARD_URL_PATH}?v={integration.version}"
+    card_hash = await hass.async_add_executor_job(_file_hash, card_path)
+    card_url = f"{CARD_URL_PATH}?v={integration.version}-{card_hash}"
     add_extra_js_url(hass, card_url)
     return card_url
+
+
+def _file_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:8]
