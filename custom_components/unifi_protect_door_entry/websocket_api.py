@@ -60,9 +60,12 @@ from .protect import (
     DoorEntryError,
     async_get_protect_api,
     async_get_protect_camera,
+    Ringtone,
     async_ringtones,
     camera_details,
     chime_rings,
+    default_ringtone_id,
+    with_default_ringtone,
 )
 from .webrtc_client import WebrtcClient, WebrtcSessions
 
@@ -166,8 +169,8 @@ def _not_loaded(connection: websocket_api.ActiveConnection, msg_id: int) -> None
         probatio.Optional("camera_entity_id"): cv.entity_id,
     }
 )
-@callback
-def ws_device_get(
+@websocket_api.async_response
+async def ws_device_get(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """This browser's settings, or null if it has none yet, and the chime to use until it has."""
@@ -179,22 +182,35 @@ def ws_device_get(
     if camera_entity_id := msg.get("camera_entity_id"):
         if not connection.user.permissions.check_entity(camera_entity_id, POLICY_READ):
             raise Unauthorized(entity_id=camera_entity_id)
-        rings = _chime_rings(hass, camera_entity_id)
+        rings = await _async_chime_rings(hass, camera_entity_id)
     connection.send_result(
         msg["id"],
         {"settings": devices.get(msg["device_key"]), "default_chime": default_chime(rings)},
     )
 
 
-@callback
-def _chime_rings(hass: HomeAssistant, camera_entity_id: str) -> list[ChimeRing]:
+async def _async_chime_rings(
+    hass: HomeAssistant, camera_entity_id: str, ringtones: list[Ringtone] | None = None
+) -> list[ChimeRing]:
+    """How the doorbell's UniFi Chimes ring for it. A Chime without a ringtone plays the default
+    one: the ringtones are fetched to find it, unless they're given."""
+
     try:
         api = async_get_protect_api(hass, camera_entity_id)
         camera = async_get_protect_camera(hass, camera_entity_id)
     except DoorEntryError as err:
         _LOGGER.debug("No UniFi Chimes for %s: %s", camera_entity_id, err)
         return []
-    return chime_rings(api, camera.id)
+    rings = chime_rings(api, camera.id)
+    if all(ring.ringtone_id for ring in rings):
+        return rings
+    if ringtones is None:
+        try:
+            ringtones = await async_ringtones(api)
+        except DoorEntryError as err:
+            _LOGGER.debug("No ringtones for %s: %s", camera_entity_id, err)
+            ringtones = []
+    return with_default_ringtone(rings, default_ringtone_id(ringtones))
 
 
 @websocket_api.websocket_command(
@@ -245,19 +261,18 @@ async def ws_device_options(
         raise Unauthorized(entity_id=camera_entity_id)
 
     try:
-        ringtones = [
-            {"id": ringtone.ringtone_id, "name": ringtone.name}
-            for ringtone in await async_ringtones(async_get_protect_api(hass, camera_entity_id))
-        ]
+        ringtones = await async_ringtones(async_get_protect_api(hass, camera_entity_id))
     except DoorEntryError as err:
         _LOGGER.debug("No ringtones for %s: %s", camera_entity_id, err)
         ringtones = []
-    rings = _chime_rings(hass, camera_entity_id)
+    rings = await _async_chime_rings(hass, camera_entity_id, ringtones)
 
     connection.send_result(
         msg["id"],
         {
-            "ringtones": ringtones,
+            "ringtones": [
+                {"id": ringtone.ringtone_id, "name": ringtone.name} for ringtone in ringtones
+            ],
             "chimes": [
                 {
                     "name": ring.chime_name,

@@ -9,8 +9,10 @@ This relies on internals of the core unifiprotect integration and the uiprotect 
   webrtc_client.py to open the signalling websocket with the integration's session)
 - ``api.api_request("ringtones")`` lists the console's ringtones, and ``api.api_request_raw(
   "ringtones/<id>")`` returns one as an MP3, for the card's chime
-- ``api.bootstrap.chimes``: the UniFi Chimes, with each paired doorbell's ringtone and repeat count
-  in ``ring_settings``, as a new device's chime
+- ``api.bootstrap.chimes`` and ``api.public_bootstrap.chimes`` (if ``api.has_public_bootstrap``):
+  the UniFi Chimes, with each paired doorbell's ringtone and repeat count in ``ring_settings``, as
+  a new device's chime. Consoles may send the ring settings in either, and a ringtone of null for
+  the default ringtone
 - ``api.bootstrap.keyrings`` and ``ulp_users``: the NFC tags and users registered on the console,
   listed when setting up a door (a scan is checked using the NFC or fingerprint event entity's
   public attributes instead). ``api.api_request_list("keyrings")`` and ``("ulp-users")``, and
@@ -247,6 +249,19 @@ class Ringtone:
 
     ringtone_id: str
     name: str
+    is_default: bool = False
+
+
+def default_ringtone_id(ringtones: list[Ringtone]) -> str | None:
+    """The ringtone a UniFi Chime plays when its ring settings have none: the console's default."""
+
+    for ringtone in ringtones:
+        if ringtone.is_default:
+            return ringtone.ringtone_id
+    for ringtone in ringtones:
+        if ringtone.name.casefold() == "default":
+            return ringtone.ringtone_id
+    return None
 
 
 async def async_ringtones(api: Any) -> list[Ringtone]:
@@ -259,7 +274,11 @@ async def async_ringtones(api: Any) -> list[Ringtone]:
             ERR_PROTECT_UNAVAILABLE, f"Couldn't list UniFi Protect's ringtones: {err}"
         ) from err
     return [
-        Ringtone(ringtone_id=item["id"], name=item.get("name") or item["id"])
+        Ringtone(
+            ringtone_id=item["id"],
+            name=item.get("name") or item["id"],
+            is_default=item.get("isDefault") is True,
+        )
         for item in items or []
         if isinstance(item, dict) and str(item.get("id", "")).isalnum()
     ]
@@ -286,30 +305,49 @@ class ChimeRing:
     """How a UniFi Chime rings for a doorbell."""
 
     chime_name: str
-    ringtone_id: str
+    # None: the console's default ringtone (see with_default_ringtone).
+    ringtone_id: str | None
     repeat_times: int
 
 
 def chime_rings(api: Any, camera_id: str) -> list[ChimeRing]:
-    """How each UniFi Chime paired with the camera rings for it. Empty if that can't be read."""
+    """How each UniFi Chime paired with the camera rings for it. Empty if that can't be read.
 
-    rings = []
+    Some consoles send the ring settings in the bootstrap, others only in the public API's.
+    """
+
+    rings: dict[str, ChimeRing] = {}
     try:
-        chimes = list(api.bootstrap.chimes.values())
-        for chime in chimes:
-            for setting in chime.ring_settings or ():
-                if setting.camera_id == camera_id and setting.ringtone_id:
-                    rings.append(
-                        ChimeRing(
+        sources = [api.bootstrap.chimes]
+        if getattr(api, "has_public_bootstrap", False):
+            sources.append(api.public_bootstrap.chimes)
+        for chimes in sources:
+            for chime in chimes.values():
+                if chime.id in rings:
+                    continue
+                for setting in chime.ring_settings or ():
+                    if setting.camera_id == camera_id:
+                        rings[chime.id] = ChimeRing(
                             chime_name=chime.name or chime.id,
-                            ringtone_id=setting.ringtone_id,
-                            repeat_times=int(setting.repeat_times),
+                            ringtone_id=setting.ringtone_id or None,
+                            repeat_times=int(setting.repeat_times or 1),
                         )
-                    )
+                        break
     except (AttributeError, TypeError, ValueError) as err:
         _LOGGER.debug("Can't read UniFi Protect's chimes: %s", err)
         return []
-    return sorted(rings, key=lambda ring: ring.chime_name.casefold())
+    return sorted(rings.values(), key=lambda ring: ring.chime_name.casefold())
+
+
+def with_default_ringtone(rings: list[ChimeRing], ringtone_id: str | None) -> list[ChimeRing]:
+    """The rings, with the default ringtone in place of a missing one."""
+
+    return [
+        ring if ring.ringtone_id else ChimeRing(
+            chime_name=ring.chime_name, ringtone_id=ringtone_id, repeat_times=ring.repeat_times
+        )
+        for ring in rings
+    ]
 
 
 def camera_details(camera: Camera) -> dict[str, Any]:

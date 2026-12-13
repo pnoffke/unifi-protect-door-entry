@@ -113,7 +113,10 @@ def default_chime(rings: list[ChimeRing]) -> dict[str, Any]:
     if not rings:
         return CHIME_SCHEMA({})
     return CHIME_SCHEMA(
-        {"ringtone_id": rings[0].ringtone_id, "repeat_times": rings[0].repeat_times}
+        {
+            "ringtone_id": rings[0].ringtone_id,
+            "repeat_times": max(CHIME_REPEAT_MIN, min(CHIME_REPEAT_MAX, rings[0].repeat_times)),
+        }
     )
 
 

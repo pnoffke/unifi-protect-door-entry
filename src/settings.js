@@ -398,7 +398,7 @@ export class UnifiProtectDoorEntrySettings extends LitElement {
     if (chime.ringtone_id && !ringtones.some(ringtone => ringtone.id == chime.ringtone_id)) {
       ringtones.unshift({ id: chime.ringtone_id, name: options ? `${chime.ringtone_id} (not in UniFi Protect)` : '…' });
     }
-    const ringtoneName = id => (ringtones.find(ringtone => ringtone.id == id) || { name: id }).name;
+    const ringtoneName = id => id ? (ringtones.find(ringtone => ringtone.id == id) || { name: id }).name : 'the default ringtone';
     const chimes = (options && options.chimes) || [];
     const repeats = Array.from({ length: CHIME_REPEAT_MAX }, (_, i) => i + 1);
     return html`

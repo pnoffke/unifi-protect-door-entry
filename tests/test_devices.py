@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -21,6 +22,8 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.unifi_protect_door_entry import devices as devices_module
 from custom_components.unifi_protect_door_entry.const import DOMAIN
+
+from .conftest import CAMERA_ID
 
 CAMERA = "camera.front_doorbell"
 RING = "event.front_doorbell_doorbell"
@@ -165,6 +168,109 @@ async def test_default_chime_needs_camera_access(
         camera_entity_id=CAMERA,
     )
     assert result["error"]["code"] == "unauthorized"
+
+
+def _chimes_in_public_bootstrap(camera: SimpleNamespace, ringtone_id: str | None) -> None:
+    """Like some consoles: the ring settings only in the public bootstrap."""
+    camera.api.bootstrap.chimes = {
+        "chime-1": SimpleNamespace(id="chime-1", name="Hall Chime", ring_settings=[]),
+    }
+    camera.api.has_public_bootstrap = True
+    camera.api.public_bootstrap = SimpleNamespace(
+        chimes={
+            "chime-1": SimpleNamespace(
+                id="chime-1",
+                name="Hall Chime",
+                ring_settings=[
+                    SimpleNamespace(
+                        camera_id=CAMERA_ID, ringtone_id=ringtone_id, repeat_times=3, volume=100
+                    )
+                ],
+            ),
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("ringtone_id", "expected"),
+    [
+        # A ringtone of null is the console's default ringtone.
+        (None, "aaaa1111"),
+        ("bbbb2222", "bbbb2222"),
+    ],
+)
+async def test_default_chime_from_public_bootstrap(
+    hass: HomeAssistant,
+    door_entry: MockConfigEntry,
+    protect_camera: tuple[str, SimpleNamespace],
+    hass_ws_client: Any,
+    ringtone_id: str | None,
+    expected: str,
+) -> None:
+    _chimes_in_public_bootstrap(protect_camera[1], ringtone_id)
+
+    result = await ws(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/device/get",
+        device_key=DEVICE_KEY,
+        camera_entity_id=CAMERA,
+    )
+    assert result["result"]["default_chime"] == {
+        "ringtone_id": expected,
+        "repeat_times": 3,
+        "volume": 100,
+    }
+
+    result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/options", camera_entity_id=CAMERA)
+    assert result["result"]["chimes"] == [
+        {"name": "Hall Chime", "ringtone_id": expected, "repeat_times": 3}
+    ]
+
+
+async def test_default_ringtone_flagged_by_console(
+    hass: HomeAssistant,
+    door_entry: MockConfigEntry,
+    protect_camera: tuple[str, SimpleNamespace],
+    hass_ws_client: Any,
+) -> None:
+    # The console's own default flag wins over a ringtone named "Default".
+    camera = protect_camera[1]
+    _chimes_in_public_bootstrap(camera, None)
+
+    async def api_request(path: str) -> Any:
+        return [
+            {"id": "aaaa1111", "name": "Default"},
+            {"id": "bbbb2222", "name": "45PH doorbell chime", "isDefault": True},
+        ]
+
+    camera.api.api_request = api_request
+    result = await ws(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/device/get",
+        device_key=DEVICE_KEY,
+        camera_entity_id=CAMERA,
+    )
+    assert result["result"]["default_chime"]["ringtone_id"] == "bbbb2222"
+
+
+async def test_default_chime_repeats_clamped(
+    hass: HomeAssistant,
+    door_entry: MockConfigEntry,
+    protect_camera: tuple[str, SimpleNamespace],
+    hass_ws_client: Any,
+) -> None:
+    chime = protect_camera[1].api.bootstrap.chimes["chime-1"]
+    chime.ring_settings[0].repeat_times = 9
+    result = await ws(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/device/get",
+        device_key=DEVICE_KEY,
+        camera_entity_id=CAMERA,
+    )
+    assert result["result"]["default_chime"]["repeat_times"] == 6
 
 
 @pytest.mark.parametrize(
