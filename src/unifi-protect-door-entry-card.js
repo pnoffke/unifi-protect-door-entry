@@ -65,6 +65,8 @@ import {
 const DEBUG_DATACHANNELS = false;
 const TRACE_DATACHANNELS = false;
 const DOORBELL_CHIME_WINDOW_MS = 30000;
+// How long a ring's chime waits for this device's settings to load, before using the card's options.
+const DEVICE_SETTINGS_WAIT_MS = 3000;
 const WS_TYPE_WEBRTC_BOOTSTRAP = `${INTEGRATION_DOMAIN}/webrtc/bootstrap`;
 
 class UnifiProtectDoorEntryCard extends LitElement {
@@ -252,7 +254,8 @@ class UnifiProtectDoorEntryCard extends LitElement {
     if (!this._deviceKey) {
       return;
     }
-    loadDeviceSettings(this.hass, this._deviceKey)
+    // Settles once the settings are loaded, or failed to: see deviceSettingsReady.
+    this._deviceSettingsLoading = loadDeviceSettings(this.hass, this._deviceKey)
       .then(settings => {
         if (settings) {
           this._deviceSettings = settings;
@@ -267,6 +270,21 @@ class UnifiProtectDoorEntryCard extends LitElement {
         // The integration isn't loaded, or is older: use the card's options.
         console.warn("unifi-protect-door-entry-card.loadDeviceSettings - using the card's options: ", error);
       });
+  }
+
+  /**
+   * Resolves once this device's settings have loaded (or failed to), or after DEVICE_SETTINGS_WAIT_MS.
+   * A dashboard opened just after a ring checks for the ring straight away, before the settings
+   * have come back from Home Assistant: without waiting, it chimed with the card's options.
+   */
+  deviceSettingsReady() {
+    if (!this._deviceSettingsLoading || this._deviceSettings) {
+      return Promise.resolve();
+    }
+    return Promise.race([
+      this._deviceSettingsLoading,
+      new Promise(resolve => window.setTimeout(resolve, DEVICE_SETTINGS_WAIT_MS)),
+    ]);
   }
 
   deviceSettingsChanged() {
@@ -559,8 +577,8 @@ class UnifiProtectDoorEntryCard extends LitElement {
   playDoorbell() {
 
     // This device's chime (see settings.js): none, built in, a doorbell ringtone or a sound file.
-    const chime = this.getSettings().chime;
-    playChime(this.hass, chime, this._config.camera_entity_id)
+    this.deviceSettingsReady()
+      .then(() => playChime(this.hass, this.getSettings().chime, this._config.camera_entity_id))
       .then(played => {
         if (played) {
           this.logToHomeAssistant('info', 'Doorbell chime playing');
@@ -636,7 +654,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
     this.configStateholder.doorbellEventLastFired = doorbellEventFired;
 
     // Only chime for a recent ring. The window has to cover a tablet waking and loading the whole
-    // dashboard after the ring automation opens this card.
+    // dashboard after it is woken to this card.
     const ageMs = Date.now() - doorbellEventFired;
     if (ageMs > DOORBELL_CHIME_WINDOW_MS) {
       // On a fresh page load, an old ring is normal; only one from the last couple of minutes is worth

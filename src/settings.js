@@ -56,7 +56,9 @@ export function getDeviceKey() {
 
 /** Running in the Home Assistant Companion app: 'android', 'ios', or null for a browser. */
 export function companionApp() {
-  if (window.externalApp) {
+  // Newer Android apps provide externalAppV2, older ones externalApp, as Home Assistant's
+  // frontend checks; iOS provides webkit message handlers.
+  if (window.externalAppV2 || window.externalApp) {
     return 'android';
   }
   if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.getExternalAuth) {
