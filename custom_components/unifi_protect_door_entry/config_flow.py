@@ -69,6 +69,7 @@ from .protect import (
     DoorEntryError,
     async_get_event_entity_id,
     async_get_protect_api,
+    async_refresh_access,
     nfc_tags,
     protect_users,
 )
@@ -188,6 +189,16 @@ class DoorSubentryFlow(ConfigSubentryFlow):
                     CONF_FINGERPRINT_USERS, []
                 )
             return await self.async_step_notifications()
+
+        if has_nfc or has_fingerprint:
+            # UniFi Protect only fetches the tags and users when it starts, so fetch them now
+            # to list any added on the console since (see async_refresh_access for why).
+            try:
+                api = async_get_protect_api(self.hass, self._data[CONF_CAMERA_ENTITY_ID])
+            except DoorEntryError:
+                pass
+            else:
+                await async_refresh_access(api)
 
         fields: dict[Any, Any] = {}
         suggested: dict[str, Any] = {}

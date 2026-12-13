@@ -11,7 +11,9 @@ This relies on internals of the core unifiprotect integration and the uiprotect 
   "ringtones/<id>")`` returns one as an MP3, for the card's chime
 - ``api.bootstrap.keyrings`` and ``ulp_users``: the NFC tags and users registered on the console,
   listed when setting up a door (a scan is checked using the NFC or fingerprint event entity's
-  public attributes instead)
+  public attributes instead). ``api.api_request_list("keyrings")`` and ``("ulp-users")``, and
+  uiprotect's ``Keyrings``, ``UlpUsers`` and ``list_from_unifi_list``, fetch them again: see
+  ``async_refresh_access``
 
 None of these are a public API, so each is checked and reported clearly if a Home Assistant or
 uiprotect update changes it, rather than failing somewhere obscure.
@@ -20,6 +22,7 @@ uiprotect update changes it, rather than failing somewhere obscure.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntryState
@@ -36,6 +39,8 @@ from .const import (
 
 if TYPE_CHECKING:
     from uiprotect.data import Camera
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class DoorEntryError(Exception):
@@ -106,6 +111,47 @@ def async_get_protect_camera(hass: HomeAssistant, entity_id: str) -> Camera:
             ERR_NOT_A_PROTECT_CAMERA, f"No UniFi Protect camera found for {entity_id}"
         )
     return camera
+
+
+async def async_refresh_access(api: Any) -> None:
+    """Fetch the console's NFC tags and users again, into the UniFi Protect integration's copy.
+
+    Why this is needed: the UniFi Protect integration fetches the tags and users once, when it
+    starts, and never again. The console does announce a new tag or user on its websocket, and
+    uiprotect would add it, but Home Assistant creates the API client with ``subscribed_models``
+    limited to the devices it has entities for, so uiprotect drops those messages. A tag added on
+    the console therefore wasn't offered when setting up a door until Home Assistant restarted.
+    Worse, until then the doorbell's NFC event entity can't find who a new tag belongs to, so a
+    scan of it has no user status and the door refuses it.
+
+    This fetches them as uiprotect does when the integration starts, and puts them in its
+    bootstrap, so the door settings list them and the event entity names who scanned. If the
+    fetch fails, the list already there is kept, and the reason is logged.
+    """
+
+    try:
+        # Imported here, so a uiprotect update that moves them only stops this refresh.
+        from uiprotect.data.convert import list_from_unifi_list  # noqa: PLC0415
+        from uiprotect.data.user import Keyrings, UlpUsers  # noqa: PLC0415
+        from uiprotect.exceptions import UnifiProtectError  # noqa: PLC0415
+    except ImportError as err:
+        _LOGGER.warning("Can't fetch the NFC tags and users from UniFi Protect: %s", err)
+        return
+
+    try:
+        keyrings = await api.api_request_list("keyrings")
+        ulp_users = await api.api_request_list("ulp-users")
+        new_keyrings = Keyrings.from_list(list_from_unifi_list(api, keyrings))
+        new_ulp_users = UlpUsers.from_list(list_from_unifi_list(api, ulp_users))
+    except (UnifiProtectError, AttributeError, ValueError) as err:
+        _LOGGER.warning(
+            "Can't fetch the NFC tags and users from UniFi Protect, "
+            "so the ones known when it started are listed: %s",
+            err,
+        )
+        return
+    api.bootstrap.keyrings = new_keyrings
+    api.bootstrap.ulp_users = new_ulp_users
 
 
 @dataclass(frozen=True, kw_only=True)

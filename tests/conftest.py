@@ -124,8 +124,41 @@ def make_camera(console_url: str = "https://192.0.2.1") -> SimpleNamespace:
             raise RuntimeError("404")
         return b"ID3" + ringtone_id.encode()
 
+    # The console's tags now, as (nfc_id, user's name, user status): a test adds to it to
+    # register a tag after the integration started. The bootstrap below keeps the ones known
+    # at startup, as the UniFi Protect integration does.
+    api.console_nfc_tags = list(NFC_TAGS)
+    api.console_error = None
+
+    async def api_request_list(path: str) -> list[dict[str, Any]]:
+        if api.console_error is not None:
+            raise api.console_error
+        if path == "keyrings":
+            return [
+                {
+                    "id": f"keyring-{nfc_id}",
+                    "modelKey": "keyring",
+                    "registryType": "nfc",
+                    "registryId": nfc_id,
+                    "ulpUser": f"ulp-{nfc_id}",
+                }
+                for nfc_id, _, _ in api.console_nfc_tags
+            ]
+        assert path == "ulp-users"
+        return [
+            {
+                "id": f"user-{nfc_id}",
+                "modelKey": "ulpUser",
+                "ulpId": f"ulp-{nfc_id}",
+                "fullName": name,
+                "status": status,
+            }
+            for nfc_id, name, status in api.console_nfc_tags
+        ]
+
     api.api_request = api_request
     api.api_request_raw = api_request_raw
+    api.api_request_list = api_request_list
     camera = SimpleNamespace(
         id=CAMERA_ID,
         api=api,

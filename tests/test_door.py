@@ -323,6 +323,46 @@ async def test_add_door_without_fingerprint_reader(
     assert selector_options(result, PHONE) == {"none": "none", "nfc": "nfc"}
 
 
+async def test_add_door_lists_tags_added_since_startup(
+    hass: HomeAssistant, door_entry: MockConfigEntry, protect_camera: Any, relay: FakeRelay
+) -> None:
+    # UniFi Protect only fetches the tags when it starts; this one was registered after.
+    _entity_id, camera = protect_camera
+    camera.api.console_nfc_tags.append(("04DDDD", "New Neighbour", "ACTIVE"))
+
+    result = await hass.config_entries.subentries.async_init(
+        (door_entry.entry_id, "door"), context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], DOOR_STEP)
+    assert selector_options(result, "nfc_tags", "nfc")["04DDDD"] == "New Neighbour (04DDDD)"
+    assert selector_options(result, "fingerprint_users", "fingerprint")["ulp-04DDDD"] == (
+        "New Neighbour"
+    )
+    # UniFi Protect's own copy is updated too, so its NFC event entity knows who scans the tag.
+    bootstrap = camera.api.bootstrap
+    keyring = bootstrap.keyrings.by_registry_id("04DDDD")
+    assert keyring is not None
+    assert bootstrap.ulp_users.by_ulp_id(keyring.ulp_user).status == "ACTIVE"
+
+
+async def test_add_door_tag_fetch_fails(
+    hass: HomeAssistant, door_entry: MockConfigEntry, protect_camera: Any, relay: FakeRelay
+) -> None:
+    from uiprotect.exceptions import NotAuthorized
+
+    _entity_id, camera = protect_camera
+    camera.api.console_nfc_tags.append(("04DDDD", "New Neighbour", "ACTIVE"))
+    camera.api.console_error = NotAuthorized("no access to keyrings")
+
+    result = await hass.config_entries.subentries.async_init(
+        (door_entry.entry_id, "door"), context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], DOOR_STEP)
+    # The tags known when UniFi Protect started are still listed.
+    assert result["step_id"] == "access"
+    assert list(selector_options(result, "nfc_tags", "nfc")) == ["04BBBB", "04CCCC", "04AAAA"]
+
+
 async def test_add_second_door_for_doorbell(
     hass: HomeAssistant, setup_door: DoorFactory
 ) -> None:
