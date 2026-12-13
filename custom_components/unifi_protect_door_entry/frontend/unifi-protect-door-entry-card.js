@@ -1,4 +1,4 @@
-/* UniFi Protect Door Entry card 0.4.0. Built from src/ by Rollup: don't edit this file. */
+/* UniFi Protect Door Entry card 0.4.1. Built from src/ by Rollup: don't edit this file. */
 /**
  * @license
  * Copyright 2019 Google LLC
@@ -7538,7 +7538,7 @@ class UnifiProtectDoorEntrySettings extends i {
       return;
     }
     try {
-      const settings = await loadDeviceSettings(this.hass, this.deviceKey);
+      const { settings } = await loadDeviceSettings(this.hass, this.deviceKey);
       const test = settings && settings.last_wake_test;
       if (test && Date.parse(test.time) >= this._checkStarted - 1000) {
         this._checkMessage({ done: true, ...test });

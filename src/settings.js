@@ -576,7 +576,7 @@ export class UnifiProtectDoorEntrySettings extends LitElement {
       return;
     }
     try {
-      const settings = await loadDeviceSettings(this.hass, this.deviceKey);
+      const { settings } = await loadDeviceSettings(this.hass, this.deviceKey);
       const test = settings && settings.last_wake_test;
       if (test && Date.parse(test.time) >= this._checkStarted - 1000) {
         this._checkMessage({ done: true, ...test });
