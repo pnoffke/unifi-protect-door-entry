@@ -12,7 +12,12 @@ from unittest.mock import patch
 
 import pytest
 
-from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER, ConfigSubentryData
+from homeassistant.config_entries import (
+    SOURCE_RECONFIGURE,
+    SOURCE_USER,
+    ConfigEntryState,
+    ConfigSubentryData,
+)
 from homeassistant.core import Context, HomeAssistant, ServiceCall
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ServiceValidationError, Unauthorized
@@ -1027,6 +1032,39 @@ async def test_door_device(hass: HomeAssistant, setup_door: DoorFactory) -> None
     assert hass.config_entries.async_remove_subentry(entry, subentry_id)
     await hass.async_block_till_done()
     assert dr.async_get(hass).async_get(device.id) is None
+
+
+async def test_door_from_earlier_version(
+    hass: HomeAssistant,
+    setup_door: DoorFactory,
+    relay: FakeRelay,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A door saved by 0.1 or 0.2 has its doorbell's camera entity: it's skipped until reconfigured."""
+    entry = await setup_door(doorbell_device_id=None, camera_entity_id=CAMERA)
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.doors == {}
+    assert "set up with an earlier version" in caplog.text
+
+    subentry_id = next(iter(entry.subentries))
+    result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "door"),
+        context={"source": SOURCE_RECONFIGURE, "subentry_id": subentry_id},
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], door_step(hass) | {"name": "Front Door"}
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {"nfc": {"nfc_tags": ["04AAAA"]}, "fingerprint": {"fingerprint_users": []}},
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {PHONE: "nfc"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert subentry_id in entry.runtime_data.doors
+    assert door_device(hass).via_device_id == doorbell_device_id(hass)
 
 
 async def test_release_door_by_device(

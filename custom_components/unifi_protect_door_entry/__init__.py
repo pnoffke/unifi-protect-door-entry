@@ -21,19 +21,21 @@ card's editor offers the doors to choose from.
 from __future__ import annotations
 
 import hashlib
+import logging
 from pathlib import Path
 
 from homeassistant.components.frontend import add_extra_js_url, remove_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
+from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
 from .const import (
     CARD_FILENAME,
     CARD_URL_PATH,
+    CONF_DOORBELL_DEVICE_ID,
     DOMAIN,
     DOOR_DEVICE_MODEL,
     SUBENTRY_TYPE_DOOR,
@@ -43,6 +45,8 @@ from .door import Door, DoorEntryData
 from .services import async_register_services
 from .views import RingtoneView
 from .websocket_api import async_register_websocket_api
+
+_LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -85,6 +89,14 @@ def _async_start_doors(hass: HomeAssistant, entry: DoorEntryConfigEntry) -> None
     for subentry in entry.subentries.values():
         if subentry.subentry_type != SUBENTRY_TYPE_DOOR:
             continue
+        if CONF_DOORBELL_DEVICE_ID not in subentry.data:
+            # Saved by 0.1 or 0.2, with the doorbell's camera entity rather than its device.
+            _LOGGER.warning(
+                "%s: set up with an earlier version, so not started. Reconfigure the door to "
+                "choose its doorbell, or remove it and add it again",
+                subentry.title,
+            )
+            continue
         door = Door(hass, entry, subentry)
         door.device_id = _async_door_device(hass, entry, door)
         door.async_start()
@@ -97,11 +109,7 @@ def _async_door_device(hass: HomeAssistant, entry: DoorEntryConfigEntry, door: D
     """Add or update the door's device, connected via its doorbell's device. Returns its id."""
 
     registry = dr.async_get(hass)
-    doorbell_id = door.config.doorbell_device_id
-    if doorbell_id is None and door.config.camera_entity_id:
-        camera = er.async_get(hass).async_get(door.config.camera_entity_id)
-        doorbell_id = camera.device_id if camera else None
-    doorbell = registry.async_get(doorbell_id) if doorbell_id is not None else None
+    doorbell = registry.async_get(door.config.doorbell_device_id)
     doorbell_name = doorbell and (doorbell.name_by_user or doorbell.name or "").strip()
     return registry.async_get_or_create(
         config_entry_id=entry.entry_id,
