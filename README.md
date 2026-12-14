@@ -10,12 +10,27 @@ UniFi Protect app does, so video starts quickly and talking to a visitor feels l
 > This project is not affiliated with, endorsed by or supported by Ubiquiti. UniFi and UniFi Protect
 > are trademarks of Ubiquiti Inc.
 
-## Why You Might Need This
+## Why you might need this
 
+I wrote this integration because I have a G4 Pro camera with an old-school electro-mechanical door release.  I wanted a single screen in HA that would allow me to speak to the front door and also release the door.  The integration also provides the automations needed to release the door when NFC cards and fingerprints are scanned.
+
+It uses WebRTC (instead of RTSP) which provides low-latency 2-way audio.
+
+You might need it if:
 - You have a UniFi G4 Doorbell or G4 Doorbell Pro
 - You have a non-UniFi electric door release (e.g. Banham or Yale)
 - You want to use a wall-mounted tablet to speak to visitors at your door and let them in
 - You want to grant access via NFC cards and/or fingerprints
+- You find the RTSP latency annoying for 2-way audio
+- You want your wall-mounted tablets to act as chimes (although these aren't quite reliable enough to replace the UniFi ones)
+
+## My set-up
+
+I have a G4 Pro camera with a Banham door release.  I've rigged it up as follows:
+- I have a [ZOOZ ZEN51](https://www.getzooz.com/zooz-zen51-dry-contact-relay/) that switches the door release
+- I have UniFi NFC cards for door access
+- I have wall-mounted Samsung A9 tablets on each landing in our house
+- I've scheduled a weekly HA restart to keep everything running reliably (getting locked out when your NFC scan doesn't work isn't fun!)
 
 ## User Guide
 
