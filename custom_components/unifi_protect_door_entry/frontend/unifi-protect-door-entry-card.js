@@ -1,4 +1,4 @@
-/* UniFi Protect Door Entry card 0.5.0. Built from src/ by Rollup: don't edit this file. */
+/* UniFi Protect Door Entry card 0.5.1. Built from src/ by Rollup: don't edit this file. */
 /**
  * @license
  * Copyright 2019 Google LLC
