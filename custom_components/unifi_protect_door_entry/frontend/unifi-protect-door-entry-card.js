@@ -7005,9 +7005,7 @@ function videoQuality(quality) {
 
 /** A device's package camera setting: none or high. */
 function packageCameraQuality(settings) {
-  const quality = settings.package_camera
-    ?? (settings.show_package_camera ? PACKAGE_CAMERA_HIGH : PACKAGE_CAMERA_NONE);
-  return quality == PACKAGE_CAMERA_NONE ? PACKAGE_CAMERA_NONE : PACKAGE_CAMERA_HIGH;
+  return settings.package_camera == PACKAGE_CAMERA_HIGH ? PACKAGE_CAMERA_HIGH : PACKAGE_CAMERA_NONE;
 }
 
 // A chime: one of UniFi Protect's ringtones (or none), played 1 to 6 times (as UniFi Chimes allow),
@@ -7069,45 +7067,21 @@ async function saveDeviceSettings(hass, deviceKey, settings) {
 }
 
 /**
- * The settings for a device that has none saved yet: the card's YAML options from before
- * per-device settings (show_package_camera, package_camera_position, idle_return_path), and the
- * doorbell's UniFi Chime's ringtone.
+ * The settings for a device that has none saved yet: the defaults, with the doorbell's UniFi
+ * Chime's ringtone.
  */
-function legacySettings(config, defaultChime) {
-  config = config || {};
+function defaultSettings(defaultChime) {
   return {
     video_quality: DEFAULT_VIDEO_QUALITY,
-    package_camera: config.show_package_camera ? PACKAGE_CAMERA_HIGH : PACKAGE_CAMERA_NONE,
-    package_camera_position: PACKAGE_CAMERA_POSITIONS.includes(config.package_camera_position)
-      ? config.package_camera_position : PACKAGE_CAMERA_DEFAULT_POSITION,
+    package_camera: PACKAGE_CAMERA_NONE,
+    package_camera_position: PACKAGE_CAMERA_DEFAULT_POSITION,
     chime: { ...(defaultChime || NO_CHIME) },
     idle_timeout: DEFAULT_IDLE_TIMEOUT_SECONDS,
-    idle_return_path: legacyIdleReturnPath(config.idle_return_path),
+    idle_return_path: '/',
     auto_wake: false,
     wake_on_motion: false,
     companion_device_id: null,
   };
-}
-
-/**
- * The old 'idle_return_path' option: a path, or a map from browser_mod browser ID to path, with an
- * optional 'default'.
- */
-function legacyIdleReturnPath(option) {
-  if (!option) {
-    return '/';
-  }
-  if (typeof option == 'string') {
-    return option;
-  }
-  let browserId = null;
-  try {
-    browserId = window.localStorage.getItem('browser_mod-browser-id');
-  }
-  catch (e) {
-    // localStorage unavailable: fall through to the default.
-  }
-  return (browserId && option[browserId]) || option.default || '/';
 }
 
 // Chimes.
@@ -7249,7 +7223,6 @@ class UnifiProtectDoorEntrySettings extends i {
         package_camera: packageCameraQuality(this.settings),
         chime: { ...NO_CHIME, ...(this.settings.chime || {}) },
       };
-      delete this._draft.show_package_camera;
       this._lastTest = this.settings.last_wake_test || null;
     }
   }
@@ -7850,10 +7823,7 @@ class UnifiProtectDoorEntryCard extends i {
     window.clearTimeout(this._doorRetryTimeout);
   }
 
-  /**
-   * The doorbell's camera entity: the door's (the 'door' option, a door's device in the integration),
-   * or the 'camera_entity_id' option of cards set up before doors could be chosen.
-   */
+  /** The doorbell's camera entity: the door's (the 'door' option, a door's device in the integration). */
   get cameraEntityId() {
     return this.configStateholder.cameraEntityId;
   }
@@ -8005,10 +7975,10 @@ class UnifiProtectDoorEntryCard extends i {
 
   /**
    * This device's settings (see settings.js): as saved in Home Assistant, or until they are, the
-   * card's YAML options with the doorbell's UniFi Chime's ringtone.
+   * defaults with the doorbell's UniFi Chime's ringtone.
    */
   getSettings() {
-    return this._deviceSettings || legacySettings(this._config, this._defaultChime);
+    return this._deviceSettings || defaultSettings(this._defaultChime);
   }
 
   /** Load this device's settings from Home Assistant, once. */
@@ -8035,8 +8005,8 @@ class UnifiProtectDoorEntryCard extends i {
         }
       })
       .catch(error => {
-        // The integration isn't loaded, or is older: use the card's options.
-        console.warn("unifi-protect-door-entry-card.loadDeviceSettings - using the card's options: ", error);
+        // The integration isn't loaded: use the defaults.
+        console.warn("unifi-protect-door-entry-card.loadDeviceSettings - using the defaults: ", error);
       });
   }
 
@@ -8591,23 +8561,18 @@ class UnifiProtectDoorEntryCard extends i {
 
   loadConfig() {
 
-    // The doorbell camera and door release: the door's, or the card's own options (cards set up
-    // before doors could be chosen).
-    let cameraEntityId = this._config.camera_entity_id;
-    let doorReleaseEntityId = this._config.door_release_entity_id;
-    if (this._config.door) {
-      const door = this.loadDoor();
-      if (!door) {
-        return;
-      }
-      cameraEntityId = door.camera_entity_id;
-      doorReleaseEntityId = door.release_entity_id;
-    }
-    else if (!cameraEntityId) {
+    // The doorbell camera and door release: the door's.
+    if (!this._config.door) {
       this.configStateholder.errorFeedback = "Choose a door in the card's settings";
       this.configStateholder.state = CONFIG_STATE.ERROR;
       return;
     }
+    const door = this.loadDoor();
+    if (!door) {
+      return;
+    }
+    const cameraEntityId = door.camera_entity_id;
+    const doorReleaseEntityId = door.release_entity_id;
     this.configStateholder.cameraEntityId = cameraEntityId;
 
     // Load the camera config.
@@ -9509,50 +9474,19 @@ class UnifiProtectDoorEntryCard extends i {
   }
 
   async setDoorRelease(locked) {
-    // Clear any existing auto-reset timer. 
-    if (this.uiStateholder.doorReleaseResetTimeout) {
-      window.clearTimeout(this.uiStateholder.doorReleaseResetTimeout);
-      this.uiStateholder.doorReleaseResetTimeout = null;
+    // The integration releases the door: with the door's release time, its checks that the release
+    // turned off, and its notifications.
+    try {
+      await this.hass.callService(
+        INTEGRATION_DOMAIN,
+        locked ? "release_door" : "end_door_release",
+        { door: this._config.door },
+        undefined,
+        false,
+      );
+    } catch (error) {
+      this.logToHomeAssistant('warning', `Door release failed: ${error?.message ?? error}`);
     }
-
-    // If a door is set up for this doorbell in the integration, it releases the door: with the
-    // door's release time, its checks that the release turned off, and its notifications.
-    if (this.configStateholder.doorManagedByIntegration !== false) {
-      try {
-        await this.hass.callService(
-          INTEGRATION_DOMAIN,
-          locked ? "release_door" : "end_door_release",
-          this._config.door ? { door: this._config.door } : { camera_entity_id: this.cameraEntityId },
-          undefined,
-          false,
-        );
-        this.configStateholder.doorManagedByIntegration = true;
-        return;
-      } catch (error) {
-        if (error?.translation_key !== "door_not_configured") {
-          this.logToHomeAssistant('warning', `Door release failed: ${error?.message ?? error}`);
-          return;
-        }
-        // No door set up for this doorbell: switch the door release directly, as below.
-        this.configStateholder.doorManagedByIntegration = false;
-      }
-    }
-
-    // Ask HA to set the entity state.
-    this.hass.callService("homeassistant", locked ? "turn_on" : "turn_off", {
-      entity_id: this.configStateholder.doorReleaseEntity.entity_id,
-    });
-
-    // Set-up an auto-reset timer if required.
-    if (locked && this.configStateholder.doorReleaseAutoResetTimeout) {
-      this.uiStateholder.doorReleaseResetTimeout = window.setTimeout(() => {
-        this.uiStateholder.doorReleaseResetTimeout = null;
-        if (this.uiStateholder.doorReleaseState != DOORRELEASE_STATE.LOCKED) {
-          this.toggleDoorReleaseState();
-        }
-      }, this.configStateholder.doorReleaseAutoResetTimeout);
-    }
-
   }
 
   async configureRemoteVideoAndAudio(withRemoteVideo, withRemoteAudio) {
@@ -9983,16 +9917,7 @@ class UnifiProtectDoorEntryCard extends i {
     const door = Object.values((hass && hass.devices) || {}).find(
       device => device.identifiers?.some(([domain]) => domain == INTEGRATION_DOMAIN)
     );
-    if (door) {
-      return { door: door.id };
-    }
-    const entityIds = Object.keys((hass && hass.states) || {});
-    const camera = entityIds.find(id => id.startsWith('camera.') && hass.entities?.[id]?.platform == 'unifiprotect');
-    const doorRelease = entityIds.find(id => id.startsWith('switch.') && id.includes('door'));
-    return {
-      camera_entity_id: camera ?? "",
-      door_release_entity_id: doorRelease ?? "",
-    };
+    return door ? { door: door.id } : {};
   }
 
   static get styles() {
@@ -10220,9 +10145,6 @@ class ConfigStateholder {
   cameraDevice;
   doorbellEventEntity;
   doorReleaseEntity;
-  doorReleaseAutoResetTimeout = 5000;
-  // Whether the integration has a door set up for this doorbell: null until the first release.
-  doorManagedByIntegration = null;
   hookAutoHangupTimeout = 300000;
   microphoneGain = 0.5;
 
@@ -10432,7 +10354,6 @@ class UiStateholder {
   doorBellState = DOORBELL_STATE.IDLE;
 
   doorReleaseState = DOORRELEASE_STATE.LOCKED;
-  doorReleaseResetTimeout = null;
 
   // Tapping the cover over the video shows it until this time (preview_when_motion_detected).
   watchVideoUntil = 0;
@@ -10451,8 +10372,6 @@ customElements.define("unifi-protect-door-entry-card", UnifiProtectDoorEntryCard
 const EDITOR_LABELS = {
   door: "Door",
   title: "Title (leave blank to use the door's name)",
-  camera_entity_id: "Camera",
-  door_release_entity_id: "Door release switch",
   preview_when_motion_detected: "Only show the live video when someone's at the door (motion or a ring)",
 };
 
@@ -10463,21 +10382,9 @@ const EDITOR_SCHEMA = [
   { name: "title", selector: { text: {} } },
   { name: "preview_when_motion_detected", selector: { boolean: {} } },
 ];
-// Cards set up before doors could be chosen have the camera and door release instead. They're shown
-// until a door is chosen, which replaces them.
-const EDITOR_LEGACY_SCHEMA = [
-  { ...EDITOR_DOOR, required: false },
-  { name: "camera_entity_id", selector: { entity: { filter: { domain: "camera", integration: "unifiprotect" } } } },
-  { name: "door_release_entity_id", selector: { entity: { filter: { domain: ["switch", "input_boolean"] } } } },
-  ...EDITOR_SCHEMA.slice(1),
-];
-const LEGACY_KEYS = ['camera_entity_id', 'door_release_entity_id'];
-
 /**
- * Visual editor for the card. The package camera, chime, idle page and waking are set on each device,
- * with the settings button on the card. The card's old options for those (show_package_camera,
- * package_camera_position, idle_return_path) are kept if present: they're used on devices whose
- * settings haven't been saved yet. (doorbell_sound_url is kept too, but no longer used.)
+ * Visual editor for the card. The cameras' resolutions, chime, idle page and waking are set on each
+ * device, with the settings button on the card.
  */
 class UnifiProtectDoorEntryEditor extends i {
 
@@ -10502,18 +10409,11 @@ class UnifiProtectDoorEntryEditor extends i {
     if (!this.hass) {
       return b``;
     }
-    const legacy = !this._config.door && LEGACY_KEYS.some(key => this._config[key]);
     return b`
-      ${legacy ? b`
-        <div class="help legacy">
-          This card has its own camera and door release. Choose its door instead: the door's settings
-          in the UniFi Protect Door Entry integration then give the camera and door release.
-        </div>
-      ` : ''}
       <ha-form
         .hass=${this.hass}
         .data=${this._config}
-        .schema=${legacy ? EDITOR_LEGACY_SCHEMA : EDITOR_SCHEMA}
+        .schema=${EDITOR_SCHEMA}
         .computeLabel=${this._computeLabel}
         @value-changed=${this._valueChanged}
       ></ha-form>
@@ -10527,14 +10427,8 @@ class UnifiProtectDoorEntryEditor extends i {
   _valueChanged(ev) {
     ev.stopPropagation();
     const config = { ...ev.detail.value };
-    for (const key of ['door', 'title', ...LEGACY_KEYS]) {
+    for (const key of ['door', 'title']) {
       if (config[key] === "" || config[key] == null) {
-        delete config[key];
-      }
-    }
-    // The door gives the camera and door release.
-    if (config.door) {
-      for (const key of LEGACY_KEYS) {
         delete config[key];
       }
     }
@@ -10550,9 +10444,6 @@ class UnifiProtectDoorEntryEditor extends i {
         margin-top: 16px;
         color: var(--secondary-text-color);
         font-size: 0.9em;
-      }
-      .help.legacy {
-        margin: 0 0 16px;
       }
     `;
   }

@@ -7,11 +7,13 @@ on any dashboard.
 It connects the browser straight to your UniFi Protect console over WebRTC, the same way the
 UniFi Protect app does, so video starts quickly and talking to a visitor feels like a phone call.
 
-New to it? The [user guide](docs/user-guide.md) walks you through setting it up, step by step,
-and explains every setting.
-
 > This project is not affiliated with, endorsed by or supported by Ubiquiti. UniFi and UniFi Protect
 > are trademarks of Ubiquiti Inc.
+
+## User Guide
+
+The [user guide](docs/user-guide.md) walks you through setting it up, step by step, and explains
+every setting.
 
 ## Features
 
@@ -110,11 +112,6 @@ door: 0123456789abcdef0123456789abcdef
 | `title` | No | The card's title. Defaults to the door's name. |
 | `preview_when_motion_detected` | No | Cover the live video until someone's at the door: while the doorbell detects motion (and 15 seconds after), for a minute after a ring, and during a call or a release. Tapping the cover shows it for a minute. Without it, the video always shows. |
 
-Cards set up before 0.5 have `camera_entity_id` (the doorbell's camera entity) and
-`door_release_entity_id` (the door release) instead of `door`. They keep working, and the card's
-editor shows them until you choose a door, which replaces them. Without a door, the card switches
-the door release itself (see below).
-
 ### Settings on each device
 
 The settings button (⚙) at the right of the card's title sets these for the device it's on. Each
@@ -142,19 +139,10 @@ app's **Interactive** sensor (Companion app settings → Manage sensors); the Do
 Power save sensors are checked too if they're on. The first time the device is woken, the app asks
 for the **Display over other apps** permission: allow it.
 
-Devices whose settings haven't been saved yet use the card's older options, if it has them:
-`show_package_camera`, `package_camera_position` and `idle_return_path` (a path, or a map from
-[browser_mod](https://github.com/thomasloven/hass-browser_mod) browser ID to path). Once every
-device has saved its settings, you can remove them. The `doorbell_sound_url` option is no longer
-used: the chime is always a UniFi Protect ringtone. Built-in chimes and sound files chosen in 0.3
-become no chime; choose a ringtone again.
-
 ### The door release
 
 Tapping **open door** releases the door; the button then shows **cancel**, to end the release
-early. It uses the door's release time and checks. A card set up before 0.5 with a camera rather
-than a door does the same if the integration has a door for its doorbell. Otherwise it turns the
-release on itself and off again after 5 seconds.
+early. It uses the door's release time and checks.
 
 ### Autoplay and the chime
 
@@ -169,9 +157,8 @@ The card's door button uses two actions, which automations and scripts can use t
   locked again.
 - `unifi_protect_door_entry.end_door_release`: end a release now.
 
-Both take `door`: the door's device, or its doorbell's device. Instead, they can take
-`camera_entity_id`, the doorbell's camera entity. The user must be allowed to control the door
-release switch.
+Both take `door`: the door's device, or its doorbell's device. The user must be allowed to control
+the door release switch.
 
 Every release, refused NFC tag and failure fires a `unifi_protect_door_entry_door` event, shown in
 the logbook:

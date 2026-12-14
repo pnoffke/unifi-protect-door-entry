@@ -485,45 +485,6 @@ async def test_reconfigure_door(
     assert door.config.nfc_tags == {"04AAAA", "04BBBB"}
 
 
-async def test_door_from_0_2(
-    hass: HomeAssistant,
-    setup_door: DoorFactory,
-    relay: FakeRelay,
-    notifications: list[ServiceCall],
-) -> None:
-    """Doors set up by 0.2 had one list of phones: told about NFC entries and failures."""
-    entry = await setup_door(
-        notify_nfc=None,
-        notify_fingerprint=None,
-        notify_failure=None,
-        fingerprint_users=None,
-        notify_services=[PHONE],
-    )
-    door = next(iter(entry.runtime_data.doors.values()))
-    assert door.config.notify_nfc == door.config.notify_failure == (PHONE,)
-    assert door.config.notify_fingerprint == ()
-
-    subentry_id = next(iter(entry.subentries))
-    result = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, "door"),
-        context={"source": SOURCE_RECONFIGURE, "subentry_id": subentry_id},
-    )
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], door_step(hass) | {"name": "Front Door"}
-    )
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        {"nfc": {"nfc_tags": ["04AAAA"]}, "fingerprint": {"fingerprint_users": []}},
-    )
-    assert defaults(result) == {PHONE: "nfc"}
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {PHONE: "nfc"}
-    )
-    data = entry.subentries[subentry_id].data
-    assert "notify_services" not in data
-    assert data["notify_nfc"] == data["notify_failure"] == [PHONE]
-
-
 # NFC scans.
 
 
@@ -770,7 +731,7 @@ async def test_own_release_not_ended_twice(
 ) -> None:
     await setup_door(release_seconds=0.3)
     await hass.services.async_call(
-        DOMAIN, "release_door", {"camera_entity_id": CAMERA}, blocking=True
+        DOMAIN, "release_door", {"door": doorbell_device_id(hass)}, blocking=True
     )
     await asyncio.sleep(0.15)
     # Not taken for an outside release: still released for the release time.
@@ -794,10 +755,10 @@ async def test_relay_timer_restarted(
     await setup_door(relay_timer_parameter=2)
     with patch.object(door_module, "zwave_config_value", return_value=4) as read:
         await hass.services.async_call(
-            DOMAIN, "release_door", {"camera_entity_id": CAMERA}, blocking=True
+            DOMAIN, "release_door", {"door": doorbell_device_id(hass)}, blocking=True
         )
         await hass.services.async_call(
-            DOMAIN, "end_door_release", {"camera_entity_id": CAMERA}, blocking=True
+            DOMAIN, "end_door_release", {"door": doorbell_device_id(hass)}, blocking=True
         )
         await settle(hass)
 
@@ -986,7 +947,7 @@ async def test_release_door_action(
     await hass.services.async_call(
         DOMAIN,
         "release_door",
-        {"camera_entity_id": CAMERA},
+        {"door": doorbell_device_id(hass)},
         blocking=True,
         context=Context(user_id=hass_admin_user.id),
     )
@@ -1005,10 +966,10 @@ async def test_end_door_release_action(
 ) -> None:
     await setup_door(release_seconds=10)
     await hass.services.async_call(
-        DOMAIN, "release_door", {"camera_entity_id": CAMERA}, blocking=True
+        DOMAIN, "release_door", {"door": doorbell_device_id(hass)}, blocking=True
     )
     await hass.services.async_call(
-        DOMAIN, "end_door_release", {"camera_entity_id": CAMERA}, blocking=True
+        DOMAIN, "end_door_release", {"door": doorbell_device_id(hass)}, blocking=True
     )
     assert hass.states.get(RELEASE).state == "off"
     await settle(hass)
@@ -1022,9 +983,8 @@ async def test_action_door_not_configured(
     await setup_door()
     with pytest.raises(ServiceValidationError) as err:
         await hass.services.async_call(
-            DOMAIN, "release_door", {"camera_entity_id": "camera.other"}, blocking=True
+            DOMAIN, "release_door", {"door": "nope"}, blocking=True
         )
-    # The card falls back to switching the door release itself on this.
     assert err.value.translation_key == "door_not_configured"
 
 
@@ -1039,14 +999,14 @@ async def test_action_needs_control_of_release(
         await hass.services.async_call(
             DOMAIN,
             "release_door",
-            {"camera_entity_id": CAMERA},
+            {"door": doorbell_device_id(hass)},
             blocking=True,
             context=Context(user_id=hass_read_only_user.id),
         )
     assert relay.calls == []
 
 
-# Doors as devices, and doors set up before 0.5.0 (with the doorbell's camera entity).
+# Doors as devices.
 
 
 async def test_door_device(hass: HomeAssistant, setup_door: DoorFactory) -> None:
@@ -1125,106 +1085,6 @@ def test_doorbell_camera_entity_id(hass: HomeAssistant) -> None:
         "event", "unifiprotect", "AABBCCDDEEFF_doorbell", config_entry=entry, device_id=device.id
     )
     assert async_get_doorbell_camera_entity_id(hass, device.id) == high
-
-
-LEGACY_DOOR = {
-    "name": "Front Door",
-    "camera_entity_id": CAMERA,
-    "release_entity_id": RELEASE,
-    "release_mode": "timer",
-    "release_seconds": 0.2,
-    "nfc_tags": ["04AAAA"],
-    "notify_nfc": [PHONE],
-    "notify_failure": [PHONE],
-}
-
-
-async def setup_legacy_door(hass: HomeAssistant, data: dict[str, Any]) -> MockConfigEntry:
-    assert await async_setup_component(hass, "http", {})
-    hass.states.async_set(NFC, "unknown")
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        data={},
-        title="UniFi Protect Door Entry",
-        version=1,
-        minor_version=1,
-        subentries_data=[
-            ConfigSubentryData(
-                data=data, subentry_type="door", title=data["name"], unique_id=data["camera_entity_id"]
-            )
-        ],
-    )
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-    return entry
-
-
-async def test_migrate_door_to_doorbell_device(
-    hass: HomeAssistant,
-    protect_camera: Any,
-    relay: FakeRelay,
-    notifications: list[ServiceCall],
-) -> None:
-    entry = await setup_legacy_door(hass, LEGACY_DOOR)
-    assert entry.minor_version == 2
-    subentry = next(iter(entry.subentries.values()))
-    expected = {key: value for key, value in LEGACY_DOOR.items() if key != "camera_entity_id"}
-    assert subentry.data == expected | {"doorbell_device_id": doorbell_device_id(hass)}
-    assert subentry.unique_id == doorbell_device_id(hass)
-
-    # The door still works: the card's action with the camera entity, and NFC tags.
-    door = entry.runtime_data.doors[subentry.subentry_id]
-    assert door.config.camera_entity_id == CAMERA
-    await hass.services.async_call(
-        DOMAIN, "release_door", {"camera_entity_id": CAMERA}, blocking=True
-    )
-    await settle(hass)
-    assert relay.calls == ["on", "off"]
-    scan(hass, "04AAAA", "Sam Smith")
-    await settle(hass)
-    assert relay.calls == ["on", "off", "on", "off"]
-
-
-async def test_migrate_door_camera_gone(
-    hass: HomeAssistant,
-    protect_camera: Any,
-    relay: FakeRelay,
-    notifications: list[ServiceCall],
-) -> None:
-    """A door whose camera entity can't be found keeps it, and can be reconfigured."""
-    entry = await setup_legacy_door(hass, LEGACY_DOOR | {"camera_entity_id": "camera.gone"})
-    assert entry.minor_version == 2
-    subentry = next(iter(entry.subentries.values()))
-    assert subentry.data["camera_entity_id"] == "camera.gone"
-    assert "doorbell_device_id" not in subentry.data
-    door = entry.runtime_data.doors[subentry.subentry_id]
-    assert door.config.camera_entity_id == "camera.gone"
-    assert door_device(hass).via_device_id is None
-    assert door_device(hass).model == "Door entry"
-
-    result = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, "door"),
-        context={"source": SOURCE_RECONFIGURE, "subentry_id": subentry.subentry_id},
-    )
-    assert result["step_id"] == "door"
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], door_step(hass) | {"name": "Front Door"}
-    )
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        {"nfc": {"nfc_tags": ["04AAAA"]}, "fingerprint": {"fingerprint_users": []}},
-    )
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {PHONE: "nfc"}
-    )
-    assert result["reason"] == "reconfigure_successful"
-    await hass.async_block_till_done()
-    subentry = entry.subentries[subentry.subentry_id]
-    assert "camera_entity_id" not in subentry.data
-    assert subentry.data["doorbell_device_id"] == doorbell_device_id(hass)
-    assert subentry.unique_id == doorbell_device_id(hass)
-    assert door_device(hass).via_device_id == doorbell_device_id(hass)
 
 
 async def test_reconfigure_suggests_doorbell(

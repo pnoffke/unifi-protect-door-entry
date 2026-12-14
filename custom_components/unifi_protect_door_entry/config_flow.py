@@ -26,7 +26,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.selector import (
     DeviceFilterSelectorConfig,
     DeviceSelector,
@@ -46,7 +46,6 @@ from homeassistant.helpers.selector import (
 from homeassistant.util import slugify
 
 from .const import (
-    CONF_CAMERA_ENTITY_ID,
     CONF_DOORBELL_DEVICE_ID,
     CONF_FINGERPRINT_USERS,
     CONF_NFC_TAGS,
@@ -54,7 +53,6 @@ from .const import (
     CONF_NOTIFY_FINGERPRINT,
     CONF_NOTIFY_NFC,
     CONF_NOTIFY_ON,
-    CONF_NOTIFY_SERVICES,
     CONF_RELEASE_ENTITY_ID,
     CONF_RELEASE_MODE,
     CONF_RELEASE_SECONDS,
@@ -122,7 +120,6 @@ class DoorEntryConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set up UniFi Protect Door Entry."""
 
     VERSION = 1
-    # 1.2 (0.5.0): doors have their doorbell's device, rather than its camera entity.
     MINOR_VERSION = 2
 
     @classmethod
@@ -161,16 +158,6 @@ class DoorSubentryFlow(ConfigSubentryFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         self._data = dict(self._get_reconfigure_subentry().data)
-        # Doors set up before 0.3.0 have one list of phones, for NFC entries and failures.
-        if (legacy := self._data.pop(CONF_NOTIFY_SERVICES, None)) is not None:
-            self._data.setdefault(CONF_NOTIFY_NFC, legacy)
-            self._data.setdefault(CONF_NOTIFY_FAILURE, legacy)
-        # Doors set up before 0.5.0 that couldn't be migrated have their doorbell's camera entity:
-        # suggest its device, if it still has one, and choosing the doorbell replaces it.
-        if (camera_entity_id := self._data.pop(CONF_CAMERA_ENTITY_ID, None)) is not None:
-            entity = er.async_get(self.hass).async_get(camera_entity_id)
-            if entity is not None and entity.device_id is not None:
-                self._data.setdefault(CONF_DOORBELL_DEVICE_ID, entity.device_id)
         return await self.async_step_door()
 
     async def async_step_door(
@@ -322,7 +309,6 @@ class DoorSubentryFlow(ConfigSubentryFlow):
 
         nfc = set(self._data.get(CONF_NOTIFY_NFC, []))
         fingerprint = set(self._data.get(CONF_NOTIFY_FINGERPRINT, []))
-        failure = set(self._data.get(CONF_NOTIFY_FAILURE, []))
         fields: dict[Any, Any] = {}
         for label, service in phones.items():
             if service in nfc and service in fingerprint:
@@ -331,9 +317,6 @@ class DoorSubentryFlow(ConfigSubentryFlow):
                 current = NOTIFY_ON_NFC
             elif service in fingerprint:
                 current = NOTIFY_ON_FINGERPRINT
-            elif service in failure:
-                # Only the critical alert (a door set up before 0.3.0 without NFC tags).
-                current = NOTIFY_ON_NFC if has_nfc else choices[-1]
             else:
                 current = NOTIFY_ON_NONE
             if current not in choices:
@@ -386,18 +369,9 @@ class DoorSubentryFlow(ConfigSubentryFlow):
             if self.source == SOURCE_RECONFIGURE
             else None
         )
-        registry = er.async_get(self.hass)
-
-        def doorbell(data: Any) -> str | None:
-            if (device := data.get(CONF_DOORBELL_DEVICE_ID)) is not None:
-                return device
-            # A door set up before 0.5.0 that couldn't be migrated.
-            camera_entity_id = data.get(CONF_CAMERA_ENTITY_ID)
-            camera = registry.async_get(camera_entity_id) if camera_entity_id else None
-            return camera.device_id if camera else None
-
         return any(
-            subentry.subentry_id != editing and doorbell(subentry.data) == device_id
+            subentry.subentry_id != editing
+            and subentry.data.get(CONF_DOORBELL_DEVICE_ID) == device_id
             for subentry in self._get_entry().subentries.values()
         )
 

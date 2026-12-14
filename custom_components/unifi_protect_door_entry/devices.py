@@ -4,8 +4,7 @@ Each browser (a wall tablet, a phone's Companion app, a desktop browser) has its
 in the card's settings dialog and saved here under an id the card keeps in the browser:
 
 - video_quality: the main camera's resolution (high, medium or low)
-- package_camera (none or high), package_camera_position. Before 0.5.0, show_package_camera (now
-  high)
+- package_camera (none or high), package_camera_position
 - chime: one of the console's UniFi Protect ringtones (or none), how many times it plays, and its
   volume, as a UniFi Chime has for each doorbell. A device without one starts with a paired UniFi
   Chime's ringtone and repeat count (see default_chime)
@@ -104,14 +103,6 @@ CHIME_SCHEMA = vol.Schema(
 )
 
 
-def _chime(value: Any) -> dict[str, Any]:
-    if isinstance(value, dict) and "type" in value:
-        # Saved before 0.4.0: a ringtone, a built-in chime or a sound file. Only ringtones are kept.
-        ringtone = value.get("type") == "ringtone" and str(value.get("id", "")).isalnum()
-        value = {"ringtone_id": value["id"] if ringtone else None}
-    return CHIME_SCHEMA(value)
-
-
 def default_chime(rings: list[ChimeRing]) -> dict[str, Any]:
     """A new device's chime: as the first UniFi Chime paired with the doorbell rings for it."""
 
@@ -125,21 +116,7 @@ def default_chime(rings: list[ChimeRing]) -> dict[str, Any]:
     )
 
 
-def _upgrade(settings: Any) -> Any:
-    """Settings saved before 0.5.0 have show_package_camera, for the package camera. Test versions
-    of 0.5.0 also offered it at medium and low resolution, which show the main camera: now high."""
-    if not isinstance(settings, dict):
-        return settings
-    if "package_camera" not in settings:
-        settings = dict(settings)
-        shown = settings.pop("show_package_camera", False)
-        settings["package_camera"] = PACKAGE_CAMERA_HIGH if shown else PACKAGE_CAMERA_NONE
-    elif settings["package_camera"] in VIDEO_QUALITIES[1:]:
-        settings = {**settings, "package_camera": PACKAGE_CAMERA_HIGH}
-    return settings
-
-
-_SETTINGS = vol.Schema(
+SETTINGS_SCHEMA = vol.Schema(
     {
         vol.Optional("video_quality", default=VIDEO_QUALITIES[0]): vol.In(VIDEO_QUALITIES),
         vol.Optional("package_camera", default=PACKAGE_CAMERA_NONE): vol.In(
@@ -148,7 +125,7 @@ _SETTINGS = vol.Schema(
         vol.Optional("package_camera_position", default="bottom-right"): vol.In(
             PACKAGE_CAMERA_POSITIONS
         ),
-        vol.Optional("chime", default=lambda: CHIME_SCHEMA({})): _chime,
+        vol.Optional("chime", default=lambda: CHIME_SCHEMA({})): CHIME_SCHEMA,
         vol.Optional("idle_timeout", default=120): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=3600)
         ),
@@ -161,7 +138,6 @@ _SETTINGS = vol.Schema(
     },
     extra=vol.REMOVE_EXTRA,
 )
-SETTINGS_SCHEMA = vol.All(_upgrade, _SETTINGS)
 
 # The auto-wake test: how long to wait for the screen to be turned off, and to come back on.
 TEST_SCREEN_OFF_TIMEOUT = 30.0
@@ -189,14 +165,6 @@ class DeviceSettings:
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
         self._devices = data.get("devices", {})
-        for device_key, settings in self._devices.items():
-            # The package camera before 0.5.0 (see _upgrade).
-            self._devices[device_key] = settings = _upgrade(settings)
-            # Chimes saved before 0.4.0 (see _chime).
-            try:
-                settings["chime"] = _chime(settings.get("chime", {}))
-            except vol.Invalid:
-                settings["chime"] = CHIME_SCHEMA({})
         self._async_listen()
 
     @callback

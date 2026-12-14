@@ -97,11 +97,7 @@
       "fields": {
         "door": {
           "name": "Door",
-          "description": "The door, as chosen in the door entry card. Or choose its doorbell's camera."
-        },
-        "camera_entity_id": {
-          "name": "Doorbell camera",
-          "description": "The camera of the doorbell at the door, instead of the door."
+          "description": "The door, as chosen in the door entry card."
         }
       }
     },
@@ -111,11 +107,7 @@
       "fields": {
         "door": {
           "name": "Door",
-          "description": "The door, as chosen in the door entry card. Or choose its doorbell's camera."
-        },
-        "camera_entity_id": {
-          "name": "Doorbell camera",
-          "description": "The camera of the doorbell at the door, instead of the door."
+          "description": "The door, as chosen in the door entry card."
         }
       }
     }

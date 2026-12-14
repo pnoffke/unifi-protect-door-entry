@@ -42,9 +42,7 @@ export function videoQuality(quality) {
 
 /** A device's package camera setting: none or high. */
 export function packageCameraQuality(settings) {
-  const quality = settings.package_camera
-    ?? (settings.show_package_camera ? PACKAGE_CAMERA_HIGH : PACKAGE_CAMERA_NONE);
-  return quality == PACKAGE_CAMERA_NONE ? PACKAGE_CAMERA_NONE : PACKAGE_CAMERA_HIGH;
+  return settings.package_camera == PACKAGE_CAMERA_HIGH ? PACKAGE_CAMERA_HIGH : PACKAGE_CAMERA_NONE;
 }
 
 // A chime: one of UniFi Protect's ringtones (or none), played 1 to 6 times (as UniFi Chimes allow),
@@ -107,45 +105,21 @@ export async function saveDeviceSettings(hass, deviceKey, settings) {
 }
 
 /**
- * The settings for a device that has none saved yet: the card's YAML options from before
- * per-device settings (show_package_camera, package_camera_position, idle_return_path), and the
- * doorbell's UniFi Chime's ringtone.
+ * The settings for a device that has none saved yet: the defaults, with the doorbell's UniFi
+ * Chime's ringtone.
  */
-export function legacySettings(config, defaultChime) {
-  config = config || {};
+export function defaultSettings(defaultChime) {
   return {
     video_quality: DEFAULT_VIDEO_QUALITY,
-    package_camera: config.show_package_camera ? PACKAGE_CAMERA_HIGH : PACKAGE_CAMERA_NONE,
-    package_camera_position: PACKAGE_CAMERA_POSITIONS.includes(config.package_camera_position)
-      ? config.package_camera_position : PACKAGE_CAMERA_DEFAULT_POSITION,
+    package_camera: PACKAGE_CAMERA_NONE,
+    package_camera_position: PACKAGE_CAMERA_DEFAULT_POSITION,
     chime: { ...(defaultChime || NO_CHIME) },
     idle_timeout: DEFAULT_IDLE_TIMEOUT_SECONDS,
-    idle_return_path: legacyIdleReturnPath(config.idle_return_path),
+    idle_return_path: '/',
     auto_wake: false,
     wake_on_motion: false,
     companion_device_id: null,
   };
-}
-
-/**
- * The old 'idle_return_path' option: a path, or a map from browser_mod browser ID to path, with an
- * optional 'default'.
- */
-function legacyIdleReturnPath(option) {
-  if (!option) {
-    return '/';
-  }
-  if (typeof option == 'string') {
-    return option;
-  }
-  let browserId = null;
-  try {
-    browserId = window.localStorage.getItem('browser_mod-browser-id');
-  }
-  catch (e) {
-    // localStorage unavailable: fall through to the default.
-  }
-  return (browserId && option[browserId]) || option.default || '/';
 }
 
 // Chimes.
@@ -287,7 +261,6 @@ export class UnifiProtectDoorEntrySettings extends LitElement {
         package_camera: packageCameraQuality(this.settings),
         chime: { ...NO_CHIME, ...(this.settings.chime || {}) },
       };
-      delete this._draft.show_package_camera;
       this._lastTest = this.settings.last_wake_test || null;
     }
   }

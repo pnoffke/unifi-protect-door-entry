@@ -25,8 +25,6 @@ ERR_DOOR_NOT_FOUND: Final = "door_not_found"
 SUBENTRY_TYPE_DOOR: Final = "door"
 # The doorbell's device, from the UniFi Protect integration. Its camera entity is found from it.
 CONF_DOORBELL_DEVICE_ID: Final = "doorbell_device_id"
-# Before 0.5.0: the doorbell's camera entity. Migrated to the doorbell's device.
-CONF_CAMERA_ENTITY_ID: Final = "camera_entity_id"
 CONF_RELEASE_ENTITY_ID: Final = "release_entity_id"
 CONF_RELEASE_MODE: Final = "release_mode"
 CONF_RELEASE_SECONDS: Final = "release_seconds"
@@ -47,8 +45,6 @@ NOTIFY_ON_NONE: Final = "none"
 NOTIFY_ON_NFC: Final = "nfc"
 NOTIFY_ON_FINGERPRINT: Final = "fingerprint"
 NOTIFY_ON_BOTH: Final = "both"
-# Before 0.3.0: one list of phones, for NFC entries and failures.
-CONF_NOTIFY_SERVICES: Final = "notify_services"
 
 # The access step's sections.
 SECTION_NFC: Final = "nfc"
@@ -95,7 +91,6 @@ WS_TYPE_DOOR_GET: Final = f"{DOMAIN}/door/get"
 SERVICE_RELEASE_DOOR: Final = "release_door"
 SERVICE_END_DOOR_RELEASE: Final = "end_door_release"
 ATTR_DOOR: Final = "door"
-ATTR_CAMERA_ENTITY_ID: Final = "camera_entity_id"
 
 # Per-device card settings, saved in Home Assistant by the card's settings dialog.
 WS_TYPE_DEVICE_GET: Final = f"{DOMAIN}/device/get"

@@ -11,7 +11,6 @@ import pytest
 
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import device_registry as dr, entity_registry as er
-from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from pytest_homeassistant_custom_component.common import (
@@ -105,7 +104,7 @@ async def test_save_and_get(
         type=f"{DOMAIN}/device/save",
         device_key=DEVICE_KEY,
         settings={
-            "show_package_camera": True,
+            "package_camera": "high",
             "package_camera_position": "top-left",
             "chime": {"ringtone_id": "bbbb2222", "repeat_times": 3, "volume": 40},
             "idle_timeout": 300,
@@ -120,9 +119,7 @@ async def test_save_and_get(
     assert saved["idle_timeout"] == 300
     assert saved["auto_wake"] is False
     assert "unknown" not in saved
-    # show_package_camera, from an older card: the package camera at high quality.
     assert saved["package_camera"] == "high"
-    assert "show_package_camera" not in saved
     assert saved["video_quality"] == "high"
 
     result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/get", device_key=DEVICE_KEY)
@@ -278,54 +275,6 @@ async def test_default_chime_repeats_clamped(
 
 
 @pytest.mark.parametrize(
-    ("old", "new"),
-    [
-        ({"type": "ringtone", "id": "bbbb2222", "name": "Traditional"}, "bbbb2222"),
-        ({"type": "builtin", "id": "westminster", "name": ""}, None),
-        ({"type": "file", "id": "/local/doorbell.mp3", "name": ""}, None),
-        ({"type": "none", "id": "", "name": ""}, None),
-    ],
-)
-async def test_chime_from_0_3(
-    hass: HomeAssistant,
-    protect_camera: Any,
-    hass_storage: dict[str, Any],
-    hass_ws_client: Any,
-    old: dict[str, str],
-    new: str | None,
-) -> None:
-    """Chimes saved by 0.3: only UniFi Protect ringtones are kept, played once at full volume."""
-    hass_storage[f"{DOMAIN}.devices"] = {
-        "version": 1,
-        "minor_version": 1,
-        "key": f"{DOMAIN}.devices",
-        "data": {"devices": {DEVICE_KEY: {"idle_timeout": 60, "chime": old}}},
-    }
-    assert await async_setup_component(hass, "http", {})
-    entry = MockConfigEntry(domain=DOMAIN, data={}, title="UniFi Protect Door Entry")
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-
-    result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/get", device_key=DEVICE_KEY)
-    assert result["result"]["settings"]["chime"] == {
-        "ringtone_id": new,
-        "repeat_times": 1,
-        "volume": 100,
-    }
-    assert result["result"]["settings"]["idle_timeout"] == 60
-
-    # The old form is also accepted when saving, from a card that hasn't reloaded yet.
-    result = await ws(
-        hass_ws_client,
-        hass,
-        type=f"{DOMAIN}/device/save",
-        device_key=DEVICE_KEY,
-        settings={"chime": old},
-    )
-    assert result["result"]["settings"]["chime"]["ringtone_id"] == new
-
-
-@pytest.mark.parametrize(
     "settings",
     [
         {"idle_return_path": "https://example.com"},
@@ -333,6 +282,7 @@ async def test_chime_from_0_3(
         {"package_camera_position": "middle"},
         {"video_quality": "ultra"},
         {"video_quality": "none"},
+        {"package_camera": "medium"},
         {"package_camera": "ultra"},
         {"chime": {"ringtone_id": "../ringtones"}},
         {"chime": {"ringtone_id": "bbbb2222", "repeat_times": 0}},
@@ -604,46 +554,9 @@ async def test_video_quality(
     saved = result["result"]["settings"]
     assert (saved["video_quality"], saved["package_camera"]) == ("low", "high")
 
-    # Medium and low, from a test version of 0.5.0: they showed the main camera, so now high.
-    result = await ws(
-        hass_ws_client,
-        hass,
-        type=f"{DOMAIN}/device/save",
-        device_key=DEVICE_KEY,
-        settings={"package_camera": "medium"},
-    )
-    assert result["result"]["settings"]["package_camera"] == "high"
-
     # Defaults: the main camera at high quality, no package camera.
     result = await ws(
         hass_ws_client, hass, type=f"{DOMAIN}/device/save", device_key=DEVICE_KEY, settings={}
     )
     saved = result["result"]["settings"]
     assert (saved["video_quality"], saved["package_camera"]) == ("high", "none")
-
-
-@pytest.mark.parametrize(("shown", "expected"), [(True, "high"), (False, "none")])
-async def test_package_camera_saved_before_0_5(
-    hass: HomeAssistant,
-    protect_camera: Any,
-    hass_storage: dict[str, Any],
-    hass_ws_client: Any,
-    shown: bool,
-    expected: str,
-) -> None:
-    hass_storage[f"{DOMAIN}.devices"] = {
-        "version": 1,
-        "key": f"{DOMAIN}.devices",
-        "data": {"devices": {DEVICE_KEY: {"show_package_camera": shown, "idle_timeout": 60}}},
-    }
-    assert await async_setup_component(hass, "http", {})
-    entry = MockConfigEntry(domain=DOMAIN, data={}, title="UniFi Protect Door Entry", minor_version=2)
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-
-    result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/get", device_key=DEVICE_KEY)
-    settings = result["result"]["settings"]
-    assert settings["package_camera"] == expected
-    assert "show_package_camera" not in settings
-    assert settings["idle_timeout"] == 60

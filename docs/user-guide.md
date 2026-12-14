@@ -346,17 +346,6 @@ video is covered, so it appears straight away.
 **The door button.** The card's **open door** button uses the door's release time and checks, and
 only works for users who are allowed to control the door release.
 
-**Cards set up before version 0.5** have a **Camera** (`camera_entity_id`) and a **Door release
-switch** (`door_release_entity_id`) instead of a door. They keep working: if the integration has a
-door for the camera's doorbell, the door button uses it; otherwise the card turns the switch on
-itself and off again after 5 seconds, without the checks. The card's editor shows them until you
-choose a **Door**, which replaces them.
-
-**Older options.** Cards set up before version 0.3 may have `show_package_camera`,
-`package_camera_position` and `idle_return_path`. Devices whose settings haven't been saved yet use
-them. Once each device has saved its own settings, you can remove them. `doorbell_sound_url` is no
-longer used, and can be removed.
-
 ### Settings on each device
 
 Open the dashboard on the device, and tap ⚙ at the right of the card's title. The settings apply
@@ -373,8 +362,6 @@ only to this device. Tap **Save** to keep them, or **Cancel** to leave them as t
   **Bottom right**. The default is bottom right.
 
 Changing either resolution reconnects the video, which takes a moment.
-
-Devices that showed the package camera before version 0.5 show it at **High**.
 
 #### Chime
 

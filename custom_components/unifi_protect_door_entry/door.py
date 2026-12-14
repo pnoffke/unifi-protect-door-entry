@@ -58,14 +58,12 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     ATTR_ULP_ID,
-    CONF_CAMERA_ENTITY_ID,
     CONF_DOORBELL_DEVICE_ID,
     CONF_FINGERPRINT_USERS,
     CONF_NFC_TAGS,
     CONF_NOTIFY_FAILURE,
     CONF_NOTIFY_FINGERPRINT,
     CONF_NOTIFY_NFC,
-    CONF_NOTIFY_SERVICES,
     CONF_RELEASE_ENTITY_ID,
     CONF_RELEASE_MODE,
     CONF_RELEASE_SECONDS,
@@ -151,7 +149,7 @@ class DoorConfig:
     """A door's settings, from its config subentry, with its doorbell's camera entity."""
 
     name: str
-    doorbell_device_id: str | None
+    doorbell_device_id: str
     # None if the doorbell's device has no camera entity (removed from UniFi Protect).
     camera_entity_id: str | None
     release_entity_id: str
@@ -166,28 +164,20 @@ class DoorConfig:
 
     @classmethod
     def from_data(cls, hass: HomeAssistant, data: Mapping[str, Any]) -> DoorConfig:
-        # Doors set up before 0.3.0 have one list of phones, for NFC entries and failures.
-        legacy_notify = data.get(CONF_NOTIFY_SERVICES, ())
-        # Doors set up before 0.5.0 have the doorbell's camera entity, if it couldn't be migrated
-        # to its device.
-        device_id = data.get(CONF_DOORBELL_DEVICE_ID)
-        if device_id is not None:
-            camera_entity_id = async_get_doorbell_camera_entity_id(hass, device_id)
-        else:
-            camera_entity_id = data.get(CONF_CAMERA_ENTITY_ID)
+        device_id = data[CONF_DOORBELL_DEVICE_ID]
         return cls(
             name=data[CONF_NAME],
             doorbell_device_id=device_id,
-            camera_entity_id=camera_entity_id,
+            camera_entity_id=async_get_doorbell_camera_entity_id(hass, device_id),
             release_entity_id=data[CONF_RELEASE_ENTITY_ID],
             release_mode=data.get(CONF_RELEASE_MODE, RELEASE_MODE_TIMER),
             release_seconds=float(data.get(CONF_RELEASE_SECONDS, DEFAULT_RELEASE_SECONDS)),
             relay_timer_parameter=data.get(CONF_RELAY_TIMER_PARAMETER),
             nfc_tags=frozenset(data.get(CONF_NFC_TAGS, ())),
             fingerprint_users=frozenset(data.get(CONF_FINGERPRINT_USERS, ())),
-            notify_nfc=tuple(data.get(CONF_NOTIFY_NFC, legacy_notify)),
+            notify_nfc=tuple(data.get(CONF_NOTIFY_NFC, ())),
             notify_fingerprint=tuple(data.get(CONF_NOTIFY_FINGERPRINT, ())),
-            notify_failure=tuple(data.get(CONF_NOTIFY_FAILURE, legacy_notify)),
+            notify_failure=tuple(data.get(CONF_NOTIFY_FAILURE, ())),
         )
 
 
@@ -198,12 +188,6 @@ class DoorEntryData:
     device_settings: DeviceSettings
     sessions: WebrtcSessions = field(default_factory=WebrtcSessions)
     doors: dict[str, Door] = field(default_factory=dict)
-
-    def door_for_camera(self, camera_entity_id: str) -> Door | None:
-        for door in self.doors.values():
-            if door.config.camera_entity_id == camera_entity_id:
-                return door
-        return None
 
     def door_for_device(self, device_id: str) -> Door | None:
         """The door with this device, or with this doorbell."""

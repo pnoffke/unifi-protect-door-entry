@@ -21,7 +21,6 @@ card's editor offers the doors to choose from.
 from __future__ import annotations
 
 import hashlib
-import logging
 from pathlib import Path
 
 from homeassistant.components.frontend import add_extra_js_url, remove_extra_js_url
@@ -35,8 +34,6 @@ from homeassistant.loader import async_get_integration
 from .const import (
     CARD_FILENAME,
     CARD_URL_PATH,
-    CONF_CAMERA_ENTITY_ID,
-    CONF_DOORBELL_DEVICE_ID,
     DOMAIN,
     DOOR_DEVICE_MODEL,
     SUBENTRY_TYPE_DOOR,
@@ -46,8 +43,6 @@ from .door import Door, DoorEntryData
 from .services import async_register_services
 from .views import RingtoneView
 from .websocket_api import async_register_websocket_api
-
-_LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -61,38 +56,6 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_register_websocket_api(hass)
     async_register_services(hass)
     hass.http.register_view(RingtoneView())
-    return True
-
-
-async def async_migrate_entry(hass: HomeAssistant, entry: DoorEntryConfigEntry) -> bool:
-    """1.2 (0.5.0): doors have their doorbell's device, rather than its camera entity."""
-
-    if entry.version > 1:
-        return False
-    if entry.minor_version < 2:
-        registry = er.async_get(hass)
-        for subentry in list(entry.subentries.values()):
-            camera_entity_id = subentry.data.get(CONF_CAMERA_ENTITY_ID)
-            if subentry.subentry_type != SUBENTRY_TYPE_DOOR or camera_entity_id is None:
-                continue
-            camera = registry.async_get(camera_entity_id)
-            if camera is None or camera.device_id is None:
-                # The door keeps its camera entity, and works as before until it's reconfigured.
-                _LOGGER.warning(
-                    "%s: can't find the device of its doorbell, %s; reconfigure the door to "
-                    "choose its doorbell",
-                    subentry.title,
-                    camera_entity_id,
-                )
-                continue
-            data = {
-                key: value for key, value in subentry.data.items() if key != CONF_CAMERA_ENTITY_ID
-            }
-            data[CONF_DOORBELL_DEVICE_ID] = camera.device_id
-            hass.config_entries.async_update_subentry(
-                entry, subentry, data=data, unique_id=camera.device_id
-            )
-        hass.config_entries.async_update_entry(entry, minor_version=2)
     return True
 
 
