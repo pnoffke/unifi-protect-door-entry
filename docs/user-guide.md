@@ -68,7 +68,7 @@ Assistant.
 ### Step 2: Add the integration
 
 1. Go to **Settings → Devices & services** and choose **Add integration**.
-2. Search for **UniFi Protect Door Entry** and choose it.
+2. Choose **By card**, search for **UniFi Protect Door Entry** and choose it.
 
    ![Finding UniFi Protect Door Entry in the list of integrations](images/add-integration.png)
 
@@ -111,7 +111,7 @@ on its row. Each page is explained in [Integration settings](#integration-settin
 ### Step 4: Add the card to a dashboard
 
 1. Open the dashboard you want the card on, choose ✏ (**Edit dashboard**) and choose **Add card**.
-2. Search for **UniFi Protect Door Entry** and choose it.
+2. Choose **By card**, search for **UniFi Protect Door Entry** and choose it.
 
    ![The card in the list of cards](images/card-picker.png)
 
