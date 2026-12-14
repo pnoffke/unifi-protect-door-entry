@@ -20,6 +20,7 @@ wall tablet. It then explains every setting of the integration and the card.
 - [Card settings](#card-settings)
   - [Card options](#card-options)
   - [Settings on each device](#settings-on-each-device)
+- [HTTPS, to talk to visitors](#https-to-talk-to-visitors)
 - [Troubleshooting](#troubleshooting)
 
 ## Getting started
@@ -38,8 +39,8 @@ You need:
   `switch` or `input_boolean` works, such as a Z-Wave relay wired to an electric strike.
 - **HTTPS, to talk to visitors.** Browsers, including the Home Assistant Companion app, only let a
   page use the microphone when it's opened over HTTPS. Over plain HTTP, such as
-  `http://homeassistant.local:8123`, you see and hear the visitor, but they can't hear you. Use a
-  certificate (for example the Let's Encrypt add-on), a reverse proxy or Home Assistant Cloud.
+  `http://homeassistant.local:8123`, you see and hear the visitor, but they can't hear you. See
+  [HTTPS, to talk to visitors](#https-to-talk-to-visitors) for the choices.
 - **A device on your home network.** Video and audio go straight between the browser and your
   UniFi Protect console, so the device must be able to reach the console. Away from home, that
   means a VPN.
@@ -52,8 +53,8 @@ Assistant Companion app.
 **With HACS:**
 
 1. In HACS, open the menu (⋮) and choose **Custom repositories**.
-2. Enter `https://github.com/pnoffke/unifi-protect-door-entry`, choose the type **Integration**
-   and choose **Add**.
+2. Choose **Add from link**, enter `https://github.com/pnoffke/unifi-protect-door-entry` as the
+   **GitHub link**, and choose **Add**.
 
    ![Adding the custom repository in HACS](images/hacs-custom-repository.png)
 
@@ -73,8 +74,6 @@ Assistant.
 
 3. Read the introduction and choose **Submit**.
 
-   ![The integration's introduction](images/integration-setup.png)
-
 If it says **Set up the UniFi Protect integration first**, add the UniFi Protect integration, then
 try again. You only add this integration once, however many doors you have.
 
@@ -93,12 +92,12 @@ the card open the door safely, NFC tags and fingerprints open it, and phones be 
 
 3. On the **Door** page, choose the **Doorbell** and the **Door release**, and check the **Release
    time**. If your relay turns itself off after a set time, see [How the release
-   ends](#how-the-release-ends) before you choose. Choose **Submit**.
+   ends](#how-the-release-ends) before you choose. Choose **Next**.
 
    ![The Door page](images/door-step.png)
 
 4. On the **Access** page, tick the NFC tags and the people whose fingerprints open the door. You
-   can leave both empty and add them later. Choose **Submit**.
+   can leave both empty and add them later. Choose **Next**.
 
    ![The Access page](images/access-step.png)
 
@@ -106,8 +105,8 @@ the card open the door safely, NFC tags and fingerprints open it, and phones be 
 
    ![The Notifications page](images/notifications-step.png)
 
-The door appears on the integration's page. To change it later, open its menu (⋮) and choose
-**Reconfigure door**. Each page is explained in [Integration settings](#integration-settings).
+The door appears on the integration's page. To change it later, choose ⚙ (**Reconfigure door**)
+on its row. Each page is explained in [Integration settings](#integration-settings).
 
 ### Step 4: Add the card to a dashboard
 
@@ -116,9 +115,8 @@ The door appears on the integration's page. To change it later, open its menu (�
 
    ![The card in the list of cards](images/card-picker.png)
 
-3. Choose the **Camera** (the doorbell's camera) and the **Door release switch**. Use the same
-   doorbell and switch as the door you added in step 3, so that the card's door button uses the
-   door's release time and checks.
+3. Choose the **Door** you added in step 3. The card uses the door's doorbell and door release,
+   and its door button uses the door's release time and checks.
 
    ![The card's editor](images/card-editor.png)
 
@@ -133,8 +131,8 @@ that the tablet can be woken straight to it.
 
 ### Step 5: Set up each device
 
-Each browser, tablet and phone has its own settings for the card: the chime, the package camera,
-the page to go back to when idle, and waking. Make them on the device itself.
+Each browser, tablet and phone has its own settings for the card: the video quality and package
+camera, the chime, the page to go back to when idle, and waking. Make them on the device itself.
 
 1. On the device, open the dashboard with the card.
 2. Tap ⚙ at the right of the card's title.
@@ -200,7 +198,7 @@ the video are three buttons:
 | **open door** / **cancel** | Release the door's latch. While it's released, the button shows **cancel**: tap it to lock the door again before the release time is up. |
 
 On a G4 Doorbell Pro, the card can also show the package camera in a corner of the video. Turn it
-on in the [device settings](#package-camera).
+on in the [device settings](#video).
 
 If the card can't connect to the doorbell, or can't open the microphone, it shows the error under
 the video.
@@ -208,8 +206,9 @@ the video.
 ## Integration settings
 
 Each door has three pages of settings. You see them when you add a door, and again when you
-reconfigure it: on the integration's page, open the door's menu (⋮) and choose **Reconfigure
-door**. Your changes are only saved when you choose **Submit** on the last page.
+reconfigure it: on the integration's page, choose ⚙ (**Reconfigure door**) on the door's row.
+Choose **Next** to go to the next page. Your changes are only saved when you choose **Submit** on
+the last page.
 
 ### Door
 
@@ -218,7 +217,11 @@ door button, NFC tags and fingerprints all use these settings.
 
 #### Doorbell
 
-The doorbell's camera, from the UniFi Protect integration. Each doorbell can have one door.
+The doorbell, as a device of the UniFi Protect integration, such as "Front Door Camera". Each
+doorbell can have one door.
+
+Each door is a device too, shown on the integration's page and connected via its doorbell. That's
+what you choose in the card's editor.
 
 #### Name
 
@@ -317,16 +320,14 @@ card's YAML:
 
 ```yaml
 type: custom:unifi-protect-door-entry-card
-camera_entity_id: camera.front_door_high_resolution_channel
-door_release_entity_id: switch.front_door_release
+door: 0123456789abcdef0123456789abcdef
 title: Front Door
 ```
 
 | In the editor | In YAML | Description |
 |---|---|---|
-| **Camera** | `camera_entity_id` | Required. The doorbell's camera, from the UniFi Protect integration. If it has several, choose the high resolution channel. |
-| **Door release switch** | `door_release_entity_id` | Required. The `switch` or `input_boolean` that releases the door. Use the same one as the door's. |
-| **Title** | `title` | The title at the top of the card. Leave it empty to use the camera's name. |
+| **Door** | `door` | Required. The door, as set up in the integration (in YAML, its device id). The card uses its doorbell and door release. |
+| **Title** | `title` | The title at the top of the card. Leave it empty to use the door's name. |
 | **Only show the live video when someone's at the door (motion or a ring)** | `preview_when_motion_detected` | Cover the live video until someone's at the door. See [Live video only when someone's at the door](#live-video-only-when-someones-at-the-door). Off by default: the video always shows. |
 
 #### Live video only when someone's at the door
@@ -342,10 +343,14 @@ show the live video when someone's at the door** and the card covers the video, 
 Tap the cover to watch the video for a minute. The card stays connected to the doorbell while the
 video is covered, so it appears straight away.
 
-**The door button.** If the integration has a door for the card's doorbell, the card's **open
-door** button uses that door's release time and checks, and only works for users who are allowed
-to control the door release. If there's no door for the doorbell, the card turns the switch on
-itself and off again after 5 seconds, without the checks.
+**The door button.** The card's **open door** button uses the door's release time and checks, and
+only works for users who are allowed to control the door release.
+
+**Cards set up before version 0.5** have a **Camera** (`camera_entity_id`) and a **Door release
+switch** (`door_release_entity_id`) instead of a door. They keep working: if the integration has a
+door for the camera's doorbell, the door button uses it; otherwise the card turns the switch on
+itself and off again after 5 seconds, without the checks. The card's editor shows them until you
+choose a **Door**, which replaces them.
 
 **Older options.** Cards set up before version 0.3 may have `show_package_camera`,
 `package_camera_position` and `idle_return_path`. Devices whose settings haven't been saved yet use
@@ -357,13 +362,19 @@ longer used, and can be removed.
 Open the dashboard on the device, and tap ⚙ at the right of the card's title. The settings apply
 only to this device. Tap **Save** to keep them, or **Cancel** to leave them as they were.
 
-#### Package camera
+#### Video
 
-On a G4 Doorbell Pro, the package camera looks down at the doorstep.
+- **Main camera resolution:** **High** (the default), **Medium** or **Low**, each with its size. A
+  lower resolution uses less data, and suits an older tablet or a phone on a weak Wi-Fi signal.
+- **Package camera resolution:** on a G4 Doorbell Pro, the package camera looks down at the
+  doorstep. Choose **High** to show it in a corner of the main video, as picture-in-picture, or
+  **None** (the default) to hide it. The package camera has only the one resolution.
+- **Package camera position:** which corner: **Top left**, **Top right**, **Bottom left** or
+  **Bottom right**. The default is bottom right.
 
-- **Show the package camera:** show it in a corner of the main video, as picture-in-picture.
-- **Position:** which corner: **Top left**, **Top right**, **Bottom left** or **Bottom right**. The
-  default is bottom right.
+Changing either resolution reconnects the video, which takes a moment.
+
+Devices that showed the package camera before version 0.5 show it at **High**.
 
 #### Chime
 
@@ -433,6 +444,59 @@ check the screen yourself. The result of the last test is shown under the button
 The first time the device is woken, the Companion app asks for the **Display over other apps**
 permission. Allow it, or waking can't open the card.
 
+## HTTPS, to talk to visitors
+
+Browsers, including the Home Assistant Companion app, only let a page use the microphone when it's
+opened over HTTPS. Without it, the card shows and plays the doorbell's video and audio, but **hold
+to speak** doesn't work.
+
+HTTPS only changes how the device reaches Home Assistant. The card uses Home Assistant to start a
+call; the video, the visitor's audio and your voice then go straight between the device and your
+UniFi Protect console, on your home network. So the call's quality is the same whichever way you
+choose.
+
+There are two ways to get HTTPS: keep it on your home network, or use Home Assistant Cloud.
+
+### HTTPS on your home network (recommended)
+
+Give Home Assistant a certificate for a name on your home network, so devices at home reach it over
+HTTPS without going through the internet. For example:
+
+- a domain of your own, with a certificate from the **Let's Encrypt** add-on (or **DuckDNS**), and
+  your router or local DNS pointing the name at Home Assistant's address on your network;
+- or a reverse proxy, such as the **NGINX Home Assistant SSL proxy** add-on, in front of Home
+  Assistant.
+
+The door keeps working when your internet connection is down: the doorbell, the console, the door
+release and your devices are all on your home network. That matters most for a wall tablet by the
+door.
+
+### Home Assistant Cloud (Nabu Casa)
+
+[Home Assistant Cloud](https://www.nabucasa.com) is the simplest way to get HTTPS: turn on
+**Remote access** in **Settings → Home Assistant Cloud** and open Home Assistant at its
+`https://….ui.nabu.casa` address. It's a paid subscription. Before you rely on it for the door,
+know that:
+
+- **The door then depends on your internet connection.** A device using the Home Assistant Cloud
+  address reaches Home Assistant through the internet, even at home. If your internet or Home
+  Assistant Cloud is down, the card can't connect and its door button doesn't work, although
+  everything the door needs is at home.
+- **The card is a little slower to start.** Starting a call, and each ring, goes through the
+  internet: the video may take a fraction of a second longer to appear, and the chime may sound a
+  moment later. The call itself isn't affected.
+- **The Companion app uses its internal URL at home.** On your home Wi-Fi, the app switches to the
+  server's **Internal connection URL** (Companion app settings → your server). If that's an
+  `http://` address, the microphone is blocked at home, which is where you need it. Either clear the
+  internal URL, so the app always uses Home Assistant Cloud, or make it an `https://` address on
+  your home network, as above.
+- **It doesn't let you answer the door away from home.** Home Assistant Cloud gives you the
+  dashboard anywhere, but the video and audio still need the device to reach your UniFi Protect
+  console. Away from home, that needs a VPN.
+
+For a wall tablet, use HTTPS on your home network if you can, so the door works even when the
+internet doesn't. Home Assistant Cloud suits phones, if you're happy for them to use it at home too.
+
 ## Troubleshooting
 
 **The card says it can't connect.** Look in **Settings → System → Logs** for
@@ -443,7 +507,10 @@ permission. Allow it, or waking can't open the card.
 - The device can't reach the UniFi Protect console, for example away from home without a VPN.
 
 **I can see and hear the visitor, but they can't hear me.** Home Assistant is probably open over
-plain HTTP: the microphone only works over HTTPS. On Android, also check the Companion app is
+plain HTTP: the microphone only works over HTTPS (see [HTTPS, to talk to
+visitors](#https-to-talk-to-visitors)). In the Companion app, check the **Internal connection URL**
+too: the app uses it on your home Wi-Fi, so an `http://` address there blocks the microphone at
+home even if Home Assistant Cloud works away from home. On Android, also check the Companion app is
 allowed to use the microphone (Android **Settings → Apps → Home Assistant → Permissions**).
 
 **The device doesn't chime.** Check:

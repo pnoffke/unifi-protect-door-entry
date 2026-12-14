@@ -4,6 +4,9 @@ The card's door button uses these, so the card and NFC tags share the door's rel
 checks that the release turned off and its notifications. They're available to automations and
 scripts too.
 
+Each takes the door: its device (or its doorbell's device), or, as before 0.5.0, its doorbell's
+camera entity.
+
 The user must be allowed to control the door release entity: a dashboard user who could turn it
 on directly can release the door, and no one else.
 """
@@ -18,6 +21,7 @@ import voluptuous as vol
 
 from .const import (
     ATTR_CAMERA_ENTITY_ID,
+    ATTR_DOOR,
     DOMAIN,
     METHOD_ACTION,
     SERVICE_END_DOOR_RELEASE,
@@ -25,7 +29,15 @@ from .const import (
 )
 from .door import Door
 
-SERVICE_SCHEMA = vol.Schema({vol.Required(ATTR_CAMERA_ENTITY_ID): cv.entity_id})
+SERVICE_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Optional(ATTR_DOOR): cv.string,
+            vol.Optional(ATTR_CAMERA_ENTITY_ID): cv.entity_id,
+        }
+    ),
+    cv.has_at_least_one_key(ATTR_DOOR, ATTR_CAMERA_ENTITY_ID),
+)
 
 
 @callback
@@ -62,15 +74,21 @@ def async_register_services(hass: HomeAssistant) -> None:
 
 @callback
 def _door_for_call(hass: HomeAssistant, call: ServiceCall) -> Door:
-    camera_entity_id = call.data[ATTR_CAMERA_ENTITY_ID]
+    device_id = call.data.get(ATTR_DOOR)
+    camera_entity_id = call.data.get(ATTR_CAMERA_ENTITY_ID)
     for entry in hass.config_entries.async_loaded_entries(DOMAIN):
-        if door := entry.runtime_data.door_for_camera(camera_entity_id):
+        door = (
+            entry.runtime_data.door_for_device(device_id)
+            if device_id
+            else entry.runtime_data.door_for_camera(camera_entity_id)
+        )
+        if door:
             return door
     # The card falls back to switching the door release itself on this error.
     raise ServiceValidationError(
         translation_domain=DOMAIN,
         translation_key="door_not_configured",
-        translation_placeholders={"camera_entity_id": camera_entity_id},
+        translation_placeholders={"door": device_id or camera_entity_id},
     )
 
 

@@ -19,9 +19,13 @@ ERR_NOT_A_PROTECT_CAMERA: Final = "not_a_protect_camera"
 ERR_PROTECT_UNAVAILABLE: Final = "protect_unavailable"
 ERR_UNSUPPORTED: Final = "unsupported"
 ERR_CONNECTION_FAILED: Final = "connection_failed"
+ERR_DOOR_NOT_FOUND: Final = "door_not_found"
 
 # Doors: one config subentry per doorbell.
 SUBENTRY_TYPE_DOOR: Final = "door"
+# The doorbell's device, from the UniFi Protect integration. Its camera entity is found from it.
+CONF_DOORBELL_DEVICE_ID: Final = "doorbell_device_id"
+# Before 0.5.0: the doorbell's camera entity. Migrated to the doorbell's device.
 CONF_CAMERA_ENTITY_ID: Final = "camera_entity_id"
 CONF_RELEASE_ENTITY_ID: Final = "release_entity_id"
 CONF_RELEASE_MODE: Final = "release_mode"
@@ -82,9 +86,15 @@ REFUSED_NOT_ALLOWED: Final = "not_allowed"
 REFUSED_USER_NOT_ACTIVE: Final = "user_not_active"
 REFUSED_NOT_IDENTIFIED: Final = "not_identified"
 
-# Actions, used by the card's door button.
+# Each door is a device of this integration, chosen in the card's editor.
+# The door device's model: shown under its name, below the door's settings on the integration's page.
+DOOR_DEVICE_MODEL: Final = "Door entry"
+WS_TYPE_DOOR_GET: Final = f"{DOMAIN}/door/get"
+
+# Actions, used by the card's door button: for a door (its device), or a doorbell's camera entity.
 SERVICE_RELEASE_DOOR: Final = "release_door"
 SERVICE_END_DOOR_RELEASE: Final = "end_door_release"
+ATTR_DOOR: Final = "door"
 ATTR_CAMERA_ENTITY_ID: Final = "camera_entity_id"
 
 # Per-device card settings, saved in Home Assistant by the card's settings dialog.
@@ -96,6 +106,11 @@ DEVICES_STORAGE_KEY: Final = f"{DOMAIN}.devices"
 DEVICES_STORAGE_VERSION: Final = 1
 
 PACKAGE_CAMERA_POSITIONS: Final = ("top-left", "top-right", "bottom-left", "bottom-right")
+# A device's main camera resolution: the doorbell's channel 0, 1 or 2. Its package camera is shown at
+# high resolution, or not at all: asking for it at the other channels sends the main camera instead.
+VIDEO_QUALITIES: Final = ("high", "medium", "low")
+PACKAGE_CAMERA_NONE: Final = "none"
+PACKAGE_CAMERA_HIGH: Final = "high"
 # A device's chime: how many times its ringtone plays (as UniFi Chimes allow) and its volume (%).
 CHIME_REPEAT_MIN: Final = 1
 CHIME_REPEAT_MAX: Final = 6

@@ -19,12 +19,17 @@ closes the signalling websocket. Closing the dashboard or losing the connection 
 The user must be allowed to read the camera entity, so this works for non-admin users (e.g. a wall
 tablet's account) without exposing anything they couldn't already see.
 
+unifi_protect_door_entry/door/get           {device_id}: the door with this device (chosen in the
+                                             card's editor): its name, doorbell camera entity and
+                                             door release entity
+
 The card's settings dialog uses four more commands, for this browser's settings (see devices.py):
 
 unifi_protect_door_entry/device/get          {device_key, camera_entity_id?}: its settings, or
                                              null, and the chime for a device without settings
 unifi_protect_door_entry/device/save         {device_key, settings}: save them
-unifi_protect_door_entry/device/options      {camera_entity_id}: the choices for the dialog
+unifi_protect_door_entry/device/options      {camera_entity_id}: the choices for the dialog,
+                                             including the doorbell's video channels
 unifi_protect_door_entry/device/check_wake   {device_key} (subscription): check auto-wake
 """
 
@@ -47,11 +52,13 @@ from .companion import async_companion_devices
 from .const import (
     DOMAIN,
     ERR_CONNECTION_FAILED,
+    ERR_DOOR_NOT_FOUND,
     ERR_NOT_LOADED,
     WS_TYPE_DEVICE_CHECK_WAKE,
     WS_TYPE_DEVICE_GET,
     WS_TYPE_DEVICE_OPTIONS,
     WS_TYPE_DEVICE_SAVE,
+    WS_TYPE_DOOR_GET,
     WS_TYPE_WEBRTC_BOOTSTRAP,
 )
 from .devices import DEVICE_KEY, DeviceSettings, default_chime
@@ -75,6 +82,7 @@ _LOGGER = logging.getLogger(__name__)
 @callback
 def async_register_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_webrtc_bootstrap)
+    websocket_api.async_register_command(hass, ws_door_get)
     websocket_api.async_register_command(hass, ws_device_get)
     websocket_api.async_register_command(hass, ws_device_save)
     websocket_api.async_register_command(hass, ws_device_options)
@@ -149,6 +157,58 @@ async def ws_webrtc_bootstrap(
         _LOGGER.warning("Couldn't send the WebRTC offer for %s: %s", entity_id, err)
         forward("error", {"code": ERR_CONNECTION_FAILED, "message": str(err)})
         await client.close()
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): WS_TYPE_DOOR_GET,
+        probatio.Required("device_id"): str,
+    }
+)
+@callback
+def ws_door_get(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The door with this device: what the card needs to show it.
+
+    The user must be allowed to read the doorbell's camera entity, as for the video.
+    """
+
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    if not entries:
+        _not_loaded(connection, msg["id"])
+        return
+    door = next(
+        (
+            door
+            for door in entries[0].runtime_data.doors.values()
+            if door.device_id == msg["device_id"]
+        ),
+        None,
+    )
+    if door is None:
+        connection.send_error(
+            msg["id"], ERR_DOOR_NOT_FOUND, "This door isn't set up in UniFi Protect Door Entry"
+        )
+        return
+    camera_entity_id = door.config.camera_entity_id
+    if camera_entity_id is None:
+        connection.send_error(
+            msg["id"],
+            ERR_DOOR_NOT_FOUND,
+            f"{door.config.name}'s doorbell has no camera in the UniFi Protect integration",
+        )
+        return
+    if not connection.user.permissions.check_entity(camera_entity_id, POLICY_READ):
+        raise Unauthorized(entity_id=camera_entity_id)
+    connection.send_result(
+        msg["id"],
+        {
+            "name": door.config.name,
+            "camera_entity_id": camera_entity_id,
+            "release_entity_id": door.config.release_entity_id,
+        },
+    )
 
 
 def _device_settings(hass: HomeAssistant) -> DeviceSettings | None:
@@ -253,8 +313,9 @@ def ws_device_save(
 async def ws_device_options(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """The choices for the settings dialog: ringtones, the UniFi Chimes' settings for the doorbell
-    (shown for reference, and a new device's chime), and Companion app devices."""
+    """The choices for the settings dialog: the doorbell's video channels (their resolutions label
+    the video quality choices), ringtones, the UniFi Chimes' settings for the doorbell (shown for
+    reference, and a new device's chime), and Companion app devices."""
 
     camera_entity_id = msg["camera_entity_id"]
     if not connection.user.permissions.check_entity(camera_entity_id, POLICY_READ):
@@ -266,10 +327,16 @@ async def ws_device_options(
         _LOGGER.debug("No ringtones for %s: %s", camera_entity_id, err)
         ringtones = []
     rings = await _async_chime_rings(hass, camera_entity_id, ringtones)
+    try:
+        video_channels = camera_details(async_get_protect_camera(hass, camera_entity_id))["channels"]
+    except DoorEntryError as err:
+        _LOGGER.debug("No video channels for %s: %s", camera_entity_id, err)
+        video_channels = []
 
     connection.send_result(
         msg["id"],
         {
+            "video_channels": video_channels,
             "ringtones": [
                 {"id": ringtone.ringtone_id, "name": ringtone.name} for ringtone in ringtones
             ],

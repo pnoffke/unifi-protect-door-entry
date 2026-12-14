@@ -120,6 +120,10 @@ async def test_save_and_get(
     assert saved["idle_timeout"] == 300
     assert saved["auto_wake"] is False
     assert "unknown" not in saved
+    # show_package_camera, from an older card: the package camera at high quality.
+    assert saved["package_camera"] == "high"
+    assert "show_package_camera" not in saved
+    assert saved["video_quality"] == "high"
 
     result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/get", device_key=DEVICE_KEY)
     assert result["result"]["settings"] == saved
@@ -327,6 +331,9 @@ async def test_chime_from_0_3(
         {"idle_return_path": "https://example.com"},
         {"idle_timeout": -1},
         {"package_camera_position": "middle"},
+        {"video_quality": "ultra"},
+        {"video_quality": "none"},
+        {"package_camera": "ultra"},
         {"chime": {"ringtone_id": "../ringtones"}},
         {"chime": {"ringtone_id": "bbbb2222", "repeat_times": 0}},
         {"chime": {"ringtone_id": "bbbb2222", "repeat_times": 7}},
@@ -375,6 +382,8 @@ async def test_options(
 
     result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/options", camera_entity_id=CAMERA)
     assert result["result"] == {
+        # The doorbell's video channels, for the video quality choices.
+        "video_channels": [{"id": 0, "name": None, "width": 1600, "height": 1200}],
         "ringtones": [
             {"id": "aaaa1111", "name": "Default"},
             {"id": "bbbb2222", "name": "45PH doorbell chime"},
@@ -580,3 +589,61 @@ async def test_check_wake_screen_doesnt_wake(
     assert messages[-2]["check"] == "test"
     assert messages[-2]["status"] == "error"
     assert messages[-1]["ok"] is False
+
+
+async def test_video_quality(
+    hass: HomeAssistant, door_entry: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    result = await ws(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/device/save",
+        device_key=DEVICE_KEY,
+        settings={"video_quality": "low", "package_camera": "high"},
+    )
+    saved = result["result"]["settings"]
+    assert (saved["video_quality"], saved["package_camera"]) == ("low", "high")
+
+    # Medium and low, from a test version of 0.5.0: they showed the main camera, so now high.
+    result = await ws(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/device/save",
+        device_key=DEVICE_KEY,
+        settings={"package_camera": "medium"},
+    )
+    assert result["result"]["settings"]["package_camera"] == "high"
+
+    # Defaults: the main camera at high quality, no package camera.
+    result = await ws(
+        hass_ws_client, hass, type=f"{DOMAIN}/device/save", device_key=DEVICE_KEY, settings={}
+    )
+    saved = result["result"]["settings"]
+    assert (saved["video_quality"], saved["package_camera"]) == ("high", "none")
+
+
+@pytest.mark.parametrize(("shown", "expected"), [(True, "high"), (False, "none")])
+async def test_package_camera_saved_before_0_5(
+    hass: HomeAssistant,
+    protect_camera: Any,
+    hass_storage: dict[str, Any],
+    hass_ws_client: Any,
+    shown: bool,
+    expected: str,
+) -> None:
+    hass_storage[f"{DOMAIN}.devices"] = {
+        "version": 1,
+        "key": f"{DOMAIN}.devices",
+        "data": {"devices": {DEVICE_KEY: {"show_package_camera": shown, "idle_timeout": 60}}},
+    }
+    assert await async_setup_component(hass, "http", {})
+    entry = MockConfigEntry(domain=DOMAIN, data={}, title="UniFi Protect Door Entry", minor_version=2)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await ws(hass_ws_client, hass, type=f"{DOMAIN}/device/get", device_key=DEVICE_KEY)
+    settings = result["result"]["settings"]
+    assert settings["package_camera"] == expected
+    assert "show_package_camera" not in settings
+    assert settings["idle_timeout"] == 60

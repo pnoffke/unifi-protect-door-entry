@@ -1,15 +1,23 @@
 release_door:
   fields:
+    door:
+      selector:
+        device:
+          filter:
+            integration: unifi_protect_door_entry
     camera_entity_id:
-      required: true
       selector:
         entity:
           integration: unifiprotect
           domain: camera
 end_door_release:
   fields:
+    door:
+      selector:
+        device:
+          filter:
+            integration: unifi_protect_door_entry
     camera_entity_id:
-      required: true
       selector:
         entity:
           integration: unifiprotect

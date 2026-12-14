@@ -25,6 +25,28 @@ const PACKAGE_CAMERA_POSITION_LABELS = {
 };
 export const DEFAULT_IDLE_TIMEOUT_SECONDS = 120;
 
+// The main camera's resolution: the doorbell's channel for each.
+export const VIDEO_QUALITY_CHANNELS = { high: 0, medium: 1, low: 2 };
+export const DEFAULT_VIDEO_QUALITY = 'high';
+const VIDEO_QUALITY_LABELS = { high: 'High', medium: 'Medium', low: 'Low' };
+// The package camera: not shown, or at high resolution (its own channel). Asking for it at the other
+// channels sends the main camera instead.
+export const PACKAGE_CAMERA_NONE = 'none';
+export const PACKAGE_CAMERA_HIGH = 'high';
+const PACKAGE_CAMERA_CHANNEL_ID = 3;
+
+/** A device's main camera resolution setting, or the default for a missing or unknown one. */
+export function videoQuality(quality) {
+  return quality in VIDEO_QUALITY_CHANNELS ? quality : DEFAULT_VIDEO_QUALITY;
+}
+
+/** A device's package camera setting: none or high. */
+export function packageCameraQuality(settings) {
+  const quality = settings.package_camera
+    ?? (settings.show_package_camera ? PACKAGE_CAMERA_HIGH : PACKAGE_CAMERA_NONE);
+  return quality == PACKAGE_CAMERA_NONE ? PACKAGE_CAMERA_NONE : PACKAGE_CAMERA_HIGH;
+}
+
 // A chime: one of UniFi Protect's ringtones (or none), played 1 to 6 times (as UniFi Chimes allow),
 // at a volume in percent of the device's media volume.
 export const CHIME_REPEAT_MAX = 6;
@@ -92,7 +114,8 @@ export async function saveDeviceSettings(hass, deviceKey, settings) {
 export function legacySettings(config, defaultChime) {
   config = config || {};
   return {
-    show_package_camera: !!config.show_package_camera,
+    video_quality: DEFAULT_VIDEO_QUALITY,
+    package_camera: config.show_package_camera ? PACKAGE_CAMERA_HIGH : PACKAGE_CAMERA_NONE,
     package_camera_position: PACKAGE_CAMERA_POSITIONS.includes(config.package_camera_position)
       ? config.package_camera_position : PACKAGE_CAMERA_DEFAULT_POSITION,
     chime: { ...(defaultChime || NO_CHIME) },
@@ -260,8 +283,11 @@ export class UnifiProtectDoorEntrySettings extends LitElement {
     if (!this._draft && this.settings) {
       this._draft = {
         ...this.settings,
+        video_quality: videoQuality(this.settings.video_quality),
+        package_camera: packageCameraQuality(this.settings),
         chime: { ...NO_CHIME, ...(this.settings.chime || {}) },
       };
+      delete this._draft.show_package_camera;
       this._lastTest = this.settings.last_wake_test || null;
     }
   }
@@ -328,15 +354,33 @@ export class UnifiProtectDoorEntrySettings extends LitElement {
         ${this._optionsError ? html`<p class="error">Couldn't load the choices: ${this._optionsError}</p>` : ''}
 
         <section>
-          <h3>Package camera</h3>
-          <label class="check">
-            <input type="checkbox" .checked=${draft.show_package_camera}
-              @change=${ev => this._set({ show_package_camera: ev.target.checked })}>
-            Show the package camera
+          <h3>Video</h3>
+          <label class="field">
+            Main camera resolution
+            <select @change=${ev => this._set({ video_quality: ev.target.value })}>
+              ${Object.keys(VIDEO_QUALITY_CHANNELS).map(quality => html`
+                <option value=${quality} ?selected=${draft.video_quality == quality}>
+                  ${this._qualityLabel(quality, VIDEO_QUALITY_CHANNELS[quality])}
+                </option>
+              `)}
+            </select>
           </label>
-          ${draft.show_package_camera ? html`
+          <label class="field">
+            Package camera resolution
+            <select @change=${ev => this._set({ package_camera: ev.target.value })}>
+              <option value=${PACKAGE_CAMERA_NONE} ?selected=${draft.package_camera == PACKAGE_CAMERA_NONE}>None</option>
+              <option value=${PACKAGE_CAMERA_HIGH} ?selected=${draft.package_camera == PACKAGE_CAMERA_HIGH}>
+                ${this._qualityLabel(PACKAGE_CAMERA_HIGH, PACKAGE_CAMERA_CHANNEL_ID)}
+              </option>
+            </select>
+          </label>
+          <p class="help">
+            A lower resolution uses less data and suits slower devices. The package camera shows as
+            picture-in-picture, on doorbells that have one.
+          </p>
+          ${draft.package_camera != PACKAGE_CAMERA_NONE ? html`
             <label class="field">
-              Position
+              Package camera position
               <select @change=${ev => this._set({ package_camera_position: ev.target.value })}>
                 ${PACKAGE_CAMERA_POSITIONS.map(position => html`
                   <option value=${position} ?selected=${draft.package_camera_position == position}>
@@ -389,6 +433,15 @@ export class UnifiProtectDoorEntrySettings extends LitElement {
           <button type="button" class="primary" ?disabled=${this._saving} @click=${this._saveAndClose}>Save</button>
         </div>
     `;
+  }
+
+  /** A resolution's name, with its size if the doorbell's channel is known. */
+  _qualityLabel(quality, channelId) {
+    const channel = channelId == null ? null
+      : ((this._options && this._options.video_channels) || []).find(ch => ch.id == channelId);
+    const label = VIDEO_QUALITY_LABELS[quality];
+    return channel && channel.width && channel.height
+      ? `${label} (${channel.width}×${channel.height})` : label;
   }
 
   /** The chime: a UniFi Protect ringtone, how many times it plays, and its volume. */

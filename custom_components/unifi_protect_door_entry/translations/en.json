@@ -23,7 +23,7 @@
           "title": "Door",
           "description": "The doorbell at this door and the switch that releases its latch. The door entry card's door button, NFC tags and fingerprints all use these settings.",
           "data": {
-            "camera_entity_id": "Doorbell",
+            "doorbell_device_id": "Doorbell",
             "name": "Name",
             "release_entity_id": "Door release",
             "release_mode": "How the release ends",
@@ -31,7 +31,7 @@
             "relay_timer_parameter": "Relay timer parameter"
           },
           "data_description": {
-            "camera_entity_id": "The doorbell's camera, from the UniFi Protect integration.",
+            "doorbell_device_id": "The doorbell's device, from the UniFi Protect integration.",
             "name": "Used in notifications and the logbook. Defaults to the doorbell's name.",
             "release_entity_id": "The switch or input boolean that releases the door's latch while it's on.",
             "release_mode": "If the door release relay has its own auto turn-off timer, let it end the release: that keeps the latch safe even if Home Assistant stops responding.",
@@ -66,7 +66,8 @@
       },
       "error": {
         "already_configured": "This doorbell already has a door.",
-        "protect_unavailable": "The UniFi Protect integration for this doorbell isn't loaded, or is set up with an API key only. It needs a username and password."
+        "protect_unavailable": "The UniFi Protect integration for this doorbell isn't loaded, or is set up with an API key only. It needs a username and password.",
+        "no_camera": "This device has no camera in the UniFi Protect integration. Choose the doorbell."
       },
       "abort": {
         "reconfigure_successful": "The door's settings are saved."
@@ -94,9 +95,13 @@
       "name": "Release door",
       "description": "Releases a door's latch for its release time, then checks it's locked again. The door entry card's door button uses this.",
       "fields": {
+        "door": {
+          "name": "Door",
+          "description": "The door, as chosen in the door entry card. Or choose its doorbell's camera."
+        },
         "camera_entity_id": {
-          "name": "Doorbell",
-          "description": "The camera of the doorbell at the door."
+          "name": "Doorbell camera",
+          "description": "The camera of the doorbell at the door, instead of the door."
         }
       }
     },
@@ -104,16 +109,20 @@
       "name": "End door release",
       "description": "Ends a door's release now, then checks it's locked again.",
       "fields": {
+        "door": {
+          "name": "Door",
+          "description": "The door, as chosen in the door entry card. Or choose its doorbell's camera."
+        },
         "camera_entity_id": {
-          "name": "Doorbell",
-          "description": "The camera of the doorbell at the door."
+          "name": "Doorbell camera",
+          "description": "The camera of the doorbell at the door, instead of the door."
         }
       }
     }
   },
   "exceptions": {
     "door_not_configured": {
-      "message": "No door is set up for {camera_entity_id} in UniFi Protect Door Entry."
+      "message": "No door is set up for {door} in UniFi Protect Door Entry."
     },
     "release_failed": {
       "message": "Couldn't release {door}: {error}"

@@ -52,14 +52,18 @@ import {
   INTEGRATION_DOMAIN,
   MDI_COG,
   PACKAGE_CAMERA_DEFAULT_POSITION,
+  PACKAGE_CAMERA_NONE,
   PACKAGE_CAMERA_POSITIONS,
+  VIDEO_QUALITY_CHANNELS,
   getDeviceKey,
   legacySettings,
   loadDeviceSettings,
+  packageCameraQuality,
   playChime,
   preloadChime,
   saveDeviceSettings,
   stopChime,
+  videoQuality,
 } from "./settings.js";
 
 // Data channel logging in the browser console: set true when debugging the handshake.
@@ -74,6 +78,9 @@ const MOTION_PREVIEW_LINGER_MS = 15000;
 const RING_PREVIEW_MS = 60000;
 const WATCH_PREVIEW_MS = 60000;
 const WS_TYPE_WEBRTC_BOOTSTRAP = `${INTEGRATION_DOMAIN}/webrtc/bootstrap`;
+const WS_TYPE_DOOR_GET = `${INTEGRATION_DOMAIN}/door/get`;
+// If the card's door can't be loaded (for example the integration is still starting), try again.
+const DOOR_RETRY_MS = 10000;
 
 class UnifiProtectDoorEntryCard extends LitElement {
 
@@ -96,6 +103,18 @@ class UnifiProtectDoorEntryCard extends LitElement {
   setConfig(config) {
     this._config = config;
     this.configStateholder.state = CONFIG_STATE.NOT_LOADED;
+    this.configStateholder.door = null;
+    this.configStateholder.doorRequest = null;
+    this.configStateholder.doorFailed = false;
+    window.clearTimeout(this._doorRetryTimeout);
+  }
+
+  /**
+   * The doorbell's camera entity: the door's (the 'door' option, a door's device in the integration),
+   * or the 'camera_entity_id' option of cards set up before doors could be chosen.
+   */
+  get cameraEntityId() {
+    return this.configStateholder.cameraEntityId;
   }
 
   connectedCallback() {
@@ -262,7 +281,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
       return;
     }
     // Settles once the settings are loaded, or failed to: see deviceSettingsReady.
-    this._deviceSettingsLoading = loadDeviceSettings(this.hass, this._deviceKey, this._config.camera_entity_id)
+    this._deviceSettingsLoading = loadDeviceSettings(this.hass, this._deviceKey, this.cameraEntityId)
       .then(({ settings, defaultChime }) => {
         this._defaultChime = defaultChime;
         if (settings) {
@@ -271,7 +290,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
           this.reportCardPath(settings);
         }
         else {
-          preloadChime(this.hass, this.getSettings().chime, this._config.camera_entity_id);
+          preloadChime(this.hass, this.getSettings().chime, this.cameraEntityId);
         }
       })
       .catch(error => {
@@ -296,9 +315,20 @@ class UnifiProtectDoorEntryCard extends LitElement {
   }
 
   deviceSettingsChanged() {
-    preloadChime(this.hass, this.getSettings().chime, this._config.camera_entity_id);
-    // The package camera may have been turned on.
+    preloadChime(this.hass, this.getSettings().chime, this.cameraEntityId);
+    // A different video quality needs a new connection; the package camera may have been turned on.
+    const ws = this.webrtcStateholder;
+    const packageCamera = packageCameraQuality(this.getSettings());
+    if ((ws.livestream00Stateholder && ws.videoQuality != this.getVideoQuality())
+      || (ws.livestream02Stateholder && ws.packageCameraQuality != packageCamera)) {
+      this.teardownWebrtc('video quality changed');
+    }
     this.requestUpdate();
+  }
+
+  /** This device's main camera resolution: high, medium or low. */
+  getVideoQuality() {
+    return videoQuality(this.getSettings().video_quality);
   }
 
   /**
@@ -310,7 +340,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
       saveDeviceSettings(this.hass, this._deviceKey, {
         ...settings,
         card_path: window.location.pathname,
-        camera_entity_id: settings.camera_entity_id || this._config.camera_entity_id,
+        camera_entity_id: settings.camera_entity_id || this.cameraEntityId,
       })
         .then(saved => { this._deviceSettings = saved; })
         .catch(() => {});
@@ -347,7 +377,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
       ${this._settingsOpen ? html`
         <unifi-protect-door-entry-settings
           .hass=${this.hass}
-          .cameraEntityId=${this._config.camera_entity_id}
+          .cameraEntityId=${this.cameraEntityId}
           .deviceKey=${this._deviceKey}
           .settings=${this.getSettings()}
           @settings-saved=${(ev) => { this._deviceSettings = ev.detail; this.deviceSettingsChanged(); }}
@@ -363,7 +393,6 @@ class UnifiProtectDoorEntryCard extends LitElement {
       return html``;
     }
     const hass = this.hass;
-    this.loadDeviceSettings();
 
     // Ensure we are configured correctly.
     if (!this.configStateholder.isLoaded()) {
@@ -371,7 +400,12 @@ class UnifiProtectDoorEntryCard extends LitElement {
       if (this.configStateholder.isError()) {
         return this.renderConfigError();
       }
+      if (!this.configStateholder.isLoaded()) {
+        // Waiting for the door from the integration.
+        return html`<ha-card><h1>${this.getTitle()}</h1></ha-card>`;
+      }
     }
+    this.loadDeviceSettings();
 
     // Chime for a recent ring straight away, without waiting for the video to connect.
     this.applyDoorbellStateChanges();
@@ -533,7 +567,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
   }
 
   isPackageCameraEnabled() {
-    return !!this.getSettings().show_package_camera;
+    return packageCameraQuality(this.getSettings()) != PACKAGE_CAMERA_NONE;
   }
 
   getPackageCameraPosition() {
@@ -545,7 +579,8 @@ class UnifiProtectDoorEntryCard extends LitElement {
    * Ask the camera for its package camera (channel 0, lens 2) over the api:2 data channel. This is sent
    * once the main stream is up, so the two renegotiations don't overlap. The camera replies with an
    * msid, then renegotiates to add the track (see the ontrack handler). Cameras without a package
-   * camera just never send a track, and the overlay stays hidden.
+   * camera just never send a track, and the overlay stays hidden. (Lens 2 at channel 1 or 2 sends
+   * the main camera, so the package camera is only shown at high resolution.)
    */
   requestPackageCameraStream() {
     const ws = this.webrtcStateholder;
@@ -553,6 +588,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
       || !ws.api2DcStateholder || !ws.api2DcStateholder.openEndUtc) {
       return;
     }
+    ws.packageCameraQuality = packageCameraQuality(this.getSettings());
     ws.livestream02Stateholder = this.sendLivestreamRequest(ws.api2DcStateholder, 0, 2);
   }
 
@@ -595,7 +631,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
 
     // This device's chime (see settings.js): none, built in, a doorbell ringtone or a sound file.
     this.deviceSettingsReady()
-      .then(() => playChime(this.hass, this.getSettings().chime, this._config.camera_entity_id))
+      .then(() => playChime(this.hass, this.getSettings().chime, this.cameraEntityId))
       .then(played => {
         if (played) {
           this.logToHomeAssistant('info', 'Doorbell chime playing');
@@ -775,10 +811,74 @@ class UnifiProtectDoorEntryCard extends LitElement {
     }
   }
 
+  /**
+   * The card's door, from the integration: its name, doorbell camera and door release. Loaded once
+   * (see setConfig), then loadConfig carries on with it.
+   */
+  loadDoor() {
+    const holder = this.configStateholder;
+    if (holder.door) {
+      return holder.door;
+    }
+    if (holder.doorRequest || holder.doorFailed) {
+      return null;
+    }
+    const deviceId = this._config.door;
+    const request = this.hass.callWS({ type: WS_TYPE_DOOR_GET, device_id: deviceId });
+    holder.doorRequest = request;
+    request
+      .then(door => {
+        if (this.configStateholder.doorRequest !== request) {
+          return;
+        }
+        this.configStateholder.door = door;
+        this.configStateholder.doorRequest = null;
+        this.requestUpdate();
+      })
+      .catch(error => {
+        if (this.configStateholder.doorRequest !== request) {
+          return;
+        }
+        console.warn("unifi-protect-door-entry-card.loadDoor - couldn't load the door: ", error);
+        this.configStateholder.doorRequest = null;
+        this.configStateholder.doorFailed = true;
+        this.configStateholder.errorFeedback = error?.code == 'not_loaded'
+          ? "The UniFi Protect Door Entry integration isn't loaded"
+          : (error?.message || "Door not found in the UniFi Protect Door Entry integration");
+        this.configStateholder.state = CONFIG_STATE.ERROR;
+        this.requestUpdate();
+        // Try again: the integration may still be starting, or the door being reconfigured.
+        window.clearTimeout(this._doorRetryTimeout);
+        this._doorRetryTimeout = window.setTimeout(() => {
+          this.configStateholder.doorFailed = false;
+          this.requestUpdate();
+        }, DOOR_RETRY_MS);
+      });
+    return null;
+  }
+
   loadConfig() {
 
+    // The doorbell camera and door release: the door's, or the card's own options (cards set up
+    // before doors could be chosen).
+    let cameraEntityId = this._config.camera_entity_id;
+    let doorReleaseEntityId = this._config.door_release_entity_id;
+    if (this._config.door) {
+      const door = this.loadDoor();
+      if (!door) {
+        return;
+      }
+      cameraEntityId = door.camera_entity_id;
+      doorReleaseEntityId = door.release_entity_id;
+    }
+    else if (!cameraEntityId) {
+      this.configStateholder.errorFeedback = "Choose a door in the card's settings";
+      this.configStateholder.state = CONFIG_STATE.ERROR;
+      return;
+    }
+    this.configStateholder.cameraEntityId = cameraEntityId;
+
     // Load the camera config.
-    const cameraEntityId = this._config.camera_entity_id;
     this.configStateholder.cameraEntity = this.hass.entities[cameraEntityId];
     if (!this.configStateholder.cameraEntity) {
       this.configStateholder.errorFeedback = "Camera not found in Home Assistant";
@@ -818,7 +918,6 @@ class UnifiProtectDoorEntryCard extends LitElement {
     // }
 
     // Load the door release config.
-    const doorReleaseEntityId = this._config.door_release_entity_id;
     this.configStateholder.doorReleaseEntity = this.hass.entities[doorReleaseEntityId];
     if (!this.configStateholder.doorReleaseEntity) {
       this.configStateholder.errorFeedback = "Door release not found in Home Assistant";
@@ -831,12 +930,19 @@ class UnifiProtectDoorEntryCard extends LitElement {
   }
 
   /**
-   * The card heading: the 'title' config option if set, otherwise the camera's name.
+   * The card heading: the 'title' config option if set, otherwise the door's or the camera's name.
    */
   getTitle() {
     const configured = this._config && this._config.title;
     if (typeof configured === 'string' && configured.trim()) {
       return configured;
+    }
+    if (this.configStateholder.door) {
+      return this.configStateholder.door.name;
+    }
+    const doorDevice = this._config?.door && this.hass?.devices?.[this._config.door];
+    if (doorDevice) {
+      return doorDevice.name_by_user ?? doorDevice.name;
     }
     const device = this.configStateholder.cameraDevice;
     return device ? (device.name_by_user ?? device.name) : "Unifi Protect Door Entry";
@@ -899,7 +1005,15 @@ class UnifiProtectDoorEntryCard extends LitElement {
 
       // Send 'livestream' requests once the data channels have opened.
       if (this.webrtcStateholder.api1DcStateholder.openEndUtc && !this.webrtcStateholder.livestream00Stateholder) {
-        this.webrtcStateholder.livestream00Stateholder = this.sendLivestreamRequest(this.webrtcStateholder.api1DcStateholder, 0, 0);
+        // The main camera (lens 0) at this device's quality.
+        const ws = this.webrtcStateholder;
+        ws.videoQuality = this.getVideoQuality();
+        const channel = VIDEO_QUALITY_CHANNELS[ws.videoQuality];
+        const channelDetails = (ws.cameraChannels || []).find(ch => ch.id == channel);
+        if (channelDetails && channelDetails.width && channelDetails.height) {
+          ws.cameraAspectRatio = channelDetails.width / channelDetails.height;
+        }
+        ws.livestream00Stateholder = this.sendLivestreamRequest(ws.api1DcStateholder, channel, 0);
       }
       // if (this.webrtcStateholder.api2DcStateholder.openEndUtc && !this.webrtcStateholder.livestream02Stateholder) {
       //   this.webrtcStateholder.livestream02Stateholder = this.sendLivestreamRequest(this.webrtcStateholder.api2DcStateholder, 0, 2);
@@ -1142,7 +1256,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
       (message) => this.processBootstrapMessage(message),
       {
         type: WS_TYPE_WEBRTC_BOOTSTRAP,
-        entity_id: this._config.camera_entity_id,
+        entity_id: this.cameraEntityId,
         client_id: this.webrtcStateholder.clientId,
         offer: sdpOffer.sdp,
       },
@@ -1213,6 +1327,8 @@ class UnifiProtectDoorEntryCard extends LitElement {
     // - this is used to size the video container.
     let channel0 = response.channels[0];
     this.webrtcStateholder.cameraAspectRatio = channel0.width / channel0.height;
+    // The other channels, for the aspect ratio at this device's video quality.
+    this.webrtcStateholder.cameraChannels = response.channels;
   }
 
   processRemoteAnswer(clientId, answer) {
@@ -1735,7 +1851,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
         await this.hass.callService(
           INTEGRATION_DOMAIN,
           locked ? "release_door" : "end_door_release",
-          { camera_entity_id: this._config.camera_entity_id },
+          this._config.door ? { door: this._config.door } : { camera_entity_id: this.cameraEntityId },
           undefined,
           false,
         );
@@ -2212,6 +2328,13 @@ class UnifiProtectDoorEntryCard extends LitElement {
   }
 
   static getStubConfig(hass) {
+    // A door set up in the integration: each is a device of it.
+    const door = Object.values((hass && hass.devices) || {}).find(
+      device => device.identifiers?.some(([domain]) => domain == INTEGRATION_DOMAIN)
+    );
+    if (door) {
+      return { door: door.id };
+    }
     const entityIds = Object.keys((hass && hass.states) || {});
     const camera = entityIds.find(id => id.startsWith('camera.') && hass.entities?.[id]?.platform == 'unifiprotect');
     const doorRelease = entityIds.find(id => id.startsWith('switch.') && id.includes('door'));
@@ -2437,6 +2560,12 @@ class ConfigStateholder {
   state = CONFIG_STATE.NOT_LOADED;
   errorFeedback;
 
+  // The card's door, from the integration (see loadDoor), and the request for it.
+  door = null;
+  doorRequest = null;
+  // The door couldn't be loaded: it's tried again after DOOR_RETRY_MS.
+  doorFailed = false;
+  cameraEntityId;
   cameraDevice;
   doorbellEventEntity;
   doorReleaseEntity;
@@ -2540,6 +2669,10 @@ class WebrtcStateholder {
   livestream02Stateholder;
   livestream20Stateholder;
   talkbackStateholder;
+  // The qualities this connection asked for (see deviceSettingsChanged), and the camera's channels.
+  videoQuality;
+  packageCameraQuality;
+  cameraChannels;
 
   remoteStream;
   remoteVideoStream;
@@ -2692,18 +2825,29 @@ customElements.define("unifi-protect-door-entry-card", UnifiProtectDoorEntryCard
 
 
 const EDITOR_LABELS = {
-  title: "Title (leave blank to use the camera name)",
+  door: "Door",
+  title: "Title (leave blank to use the door's name)",
   camera_entity_id: "Camera",
   door_release_entity_id: "Door release switch",
   preview_when_motion_detected: "Only show the live video when someone's at the door (motion or a ring)",
 };
 
+// The doors set up in the integration: each is a device of it, with its doorbell and door release.
+const EDITOR_DOOR = { name: "door", required: true, selector: { device: { filter: { integration: INTEGRATION_DOMAIN } } } };
 const EDITOR_SCHEMA = [
+  EDITOR_DOOR,
   { name: "title", selector: { text: {} } },
-  { name: "camera_entity_id", required: true, selector: { entity: { filter: { domain: "camera", integration: "unifiprotect" } } } },
-  { name: "door_release_entity_id", required: true, selector: { entity: { filter: { domain: ["switch", "input_boolean"] } } } },
   { name: "preview_when_motion_detected", selector: { boolean: {} } },
 ];
+// Cards set up before doors could be chosen have the camera and door release instead. They're shown
+// until a door is chosen, which replaces them.
+const EDITOR_LEGACY_SCHEMA = [
+  { ...EDITOR_DOOR, required: false },
+  { name: "camera_entity_id", selector: { entity: { filter: { domain: "camera", integration: "unifiprotect" } } } },
+  { name: "door_release_entity_id", selector: { entity: { filter: { domain: ["switch", "input_boolean"] } } } },
+  ...EDITOR_SCHEMA.slice(1),
+];
+const LEGACY_KEYS = ['camera_entity_id', 'door_release_entity_id'];
 
 /**
  * Visual editor for the card. The package camera, chime, idle page and waking are set on each device,
@@ -2734,11 +2878,18 @@ class UnifiProtectDoorEntryEditor extends LitElement {
     if (!this.hass) {
       return html``;
     }
+    const legacy = !this._config.door && LEGACY_KEYS.some(key => this._config[key]);
     return html`
+      ${legacy ? html`
+        <div class="help legacy">
+          This card has its own camera and door release. Choose its door instead: the door's settings
+          in the UniFi Protect Door Entry integration then give the camera and door release.
+        </div>
+      ` : ''}
       <ha-form
         .hass=${this.hass}
         .data=${this._config}
-        .schema=${EDITOR_SCHEMA}
+        .schema=${legacy ? EDITOR_LEGACY_SCHEMA : EDITOR_SCHEMA}
         .computeLabel=${this._computeLabel}
         @value-changed=${this._valueChanged}
       ></ha-form>
@@ -2752,8 +2903,14 @@ class UnifiProtectDoorEntryEditor extends LitElement {
   _valueChanged(ev) {
     ev.stopPropagation();
     const config = { ...ev.detail.value };
-    for (const key of ['title', 'camera_entity_id', 'door_release_entity_id']) {
+    for (const key of ['door', 'title', ...LEGACY_KEYS]) {
       if (config[key] === "" || config[key] == null) {
+        delete config[key];
+      }
+    }
+    // The door gives the camera and door release.
+    if (config.door) {
+      for (const key of LEGACY_KEYS) {
         delete config[key];
       }
     }
@@ -2769,6 +2926,9 @@ class UnifiProtectDoorEntryEditor extends LitElement {
         margin-top: 16px;
         color: var(--secondary-text-color);
         font-size: 0.9em;
+      }
+      .help.legacy {
+        margin: 0 0 16px;
       }
     `;
   }

@@ -24,8 +24,8 @@ and explains every setting.
   and sends a critical alert to your phones if it can't. A release turned on by anything else, such
   as a dashboard toggle or an automation, is ended and checked the same way
 - Works with a relay's own auto turn-off timer, or times the release itself
-- Settings for each device, made on the card itself: the package camera (G4 Doorbell Pro) as a
-  picture-in-picture view, a chime (one of UniFi Protect's ringtones, repeated and at a volume of
+- Settings for each device, made on the card itself: the video quality, the package camera (G4
+  Doorbell Pro) as a picture-in-picture view, a chime (one of UniFi Protect's ringtones, repeated and at a volume of
   your choice, as a UniFi Chime has), and the dashboard to return to when left idle
 - Wakes Android wall tablets and phones and opens the card when someone rings (or on motion), with
   a check that the device is set up for it
@@ -42,8 +42,10 @@ and explains every setting.
 - Home Assistant opened over **HTTPS** for talking to the visitor. Browsers, including the
   Companion app, only allow the microphone on secure pages, so over plain HTTP the card shows video
   and plays the visitor's audio but can't send yours. A local address such as
-  `http://homeassistant.local:8123` counts as plain HTTP. Use HTTPS through a certificate (for
-  example the Let's Encrypt add-on), a reverse proxy or Home Assistant Cloud.
+  `http://homeassistant.local:8123` counts as plain HTTP. HTTPS on your home network (a certificate
+  or reverse proxy) is best: the door keeps working without the internet. Home Assistant Cloud works
+  too, but makes the door depend on your internet connection, and the Companion app's internal URL
+  must be HTTPS or empty. See the [user guide](docs/user-guide.md#https-to-talk-to-visitors).
 
 ## Installation
 
@@ -65,8 +67,8 @@ folder, restart, and add the integration as above.
 
 On the integration's page, choose **Add door**, then:
 
-1. **Door:** choose the doorbell, the switch that releases the door's latch, and how long the latch
-   stays released. If the relay has its own auto turn-off timer (for example Zooz ZEN51/ZEN17
+1. **Door:** choose the doorbell (its device, from the UniFi Protect integration), the switch that
+   releases the door's latch, and how long the latch stays released. If the relay has its own auto turn-off timer (for example Zooz ZEN51/ZEN17
    parameter 2), choose **The relay's own auto turn-off timer ends it** and set the release time to
    the relay's: the relay then ends every release, even if Home Assistant stops responding. If the
    relay hasn't turned off 3 seconds after the release time, Home Assistant turns it off.
@@ -86,34 +88,42 @@ On the integration's page, choose **Add door**, then:
 
 To change a door's settings later, choose **Reconfigure** on it.
 
+Each door is a device of the integration, connected via its doorbell. The card's editor offers the
+doors to choose from.
+
 A scan opens the door only if the tag or person is ticked **and** the person is still active in
 UniFi Protect, so removing a tag or deactivating a user in UniFi Protect stops it working straight
 away.
 
 ## Adding the card
 
-Edit a dashboard, add a card and choose **UniFi Protect Door Entry**. Or in YAML:
+Edit a dashboard, add a card, choose **UniFi Protect Door Entry** and choose the door. Or in YAML:
 
 ```yaml
 type: custom:unifi-protect-door-entry-card
-camera_entity_id: camera.front_door_high_resolution_channel
-door_release_entity_id: switch.front_door_release
+door: 0123456789abcdef0123456789abcdef
 ```
 
 | Option | Required | Description |
 |---|---|---|
-| `camera_entity_id` | Yes | The doorbell's camera entity, from the UniFi Protect integration. |
-| `door_release_entity_id` | Yes | The `switch` or `input_boolean` that releases the door. |
-| `title` | No | The card's title. Defaults to the camera's name. |
+| `door` | Yes | The door's device id. The door's doorbell and door release are used. |
+| `title` | No | The card's title. Defaults to the door's name. |
 | `preview_when_motion_detected` | No | Cover the live video until someone's at the door: while the doorbell detects motion (and 15 seconds after), for a minute after a ring, and during a call or a release. Tapping the cover shows it for a minute. Without it, the video always shows. |
+
+Cards set up before 0.5 have `camera_entity_id` (the doorbell's camera entity) and
+`door_release_entity_id` (the door release) instead of `door`. They keep working, and the card's
+editor shows them until you choose a door, which replaces them. Without a door, the card switches
+the door release itself (see below).
 
 ### Settings on each device
 
 The settings button (⚙) at the right of the card's title sets these for the device it's on. Each
 browser, tablet and phone has its own, saved in Home Assistant:
 
-- **Package camera:** show the G4 Doorbell Pro's package camera as picture-in-picture, and in which
-  corner.
+- **Video:** the main camera's resolution (**High**, the default, **Medium** or **Low**: the
+  doorbell's three channels), and the package camera's: **None** (the default) or **High**, shown as
+  picture-in-picture on a G4 Doorbell Pro, and in which corner. Changing either reconnects the
+  video.
 - **Chime:** what to play when someone rings, as a UniFi Chime has: one of UniFi Protect's
   ringtones (or none), how many times it plays (once to 6 times), and its volume. **Play** tries
   it. Answering stops it. The dialog also shows how your UniFi Chimes ring for the doorbell, and a
@@ -142,8 +152,9 @@ become no chime; choose a ringtone again.
 ### The door release
 
 Tapping **open door** releases the door; the button then shows **cancel**, to end the release
-early. If the integration has a door for the card's doorbell, the button uses that door's release
-time and checks. Otherwise the card turns the release on itself and off again after 5 seconds.
+early. It uses the door's release time and checks. A card set up before 0.5 with a camera rather
+than a door does the same if the integration has a door for its doorbell. Otherwise it turns the
+release on itself and off again after 5 seconds.
 
 ### Autoplay and the chime
 
@@ -158,7 +169,8 @@ The card's door button uses two actions, which automations and scripts can use t
   locked again.
 - `unifi_protect_door_entry.end_door_release`: end a release now.
 
-Both take `camera_entity_id`, the door's doorbell. The user must be allowed to control the door
+Both take `door`: the door's device, or its doorbell's device. Instead, they can take
+`camera_entity_id`, the doorbell's camera entity. The user must be allowed to control the door
 release switch.
 
 Every release, refused NFC tag and failure fires a `unifi_protect_door_entry_door` event, shown in
@@ -170,7 +182,8 @@ the logbook:
 | `refused` | An NFC tag or fingerprint didn't open the door | `method`, `name`, `nfc_id` or `ulp_id`, `reason` (`not_allowed`, `user_not_active` or `not_identified`) |
 | `release_failed` | The release didn't confirm it turned off | |
 
-Each also has `door`, `camera_entity_id` and `release_entity_id`.
+Each also has `door` (the door's name), `door_device_id`, `camera_entity_id` and
+`release_entity_id`.
 
 ## How it works
 

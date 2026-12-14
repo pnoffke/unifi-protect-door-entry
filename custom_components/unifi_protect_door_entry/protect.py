@@ -1,4 +1,4 @@
-"""Finding the UniFi Protect camera behind a Home Assistant camera entity.
+"""Finding the UniFi Protect camera behind a Home Assistant camera entity, or doorbell device.
 
 This relies on internals of the core unifiprotect integration and the uiprotect library:
 
@@ -68,6 +68,34 @@ def _async_get_camera_entity(hass: HomeAssistant, entity_id: str) -> er.Registry
             ERR_NOT_A_PROTECT_CAMERA, f"{entity_id} is not a UniFi Protect camera"
         )
     return entity
+
+
+@callback
+def async_get_doorbell_camera_entity_id(hass: HomeAssistant, device_id: str) -> str | None:
+    """The main camera entity of a UniFi Protect doorbell's device, if it has one.
+
+    A doorbell has a camera entity for each video channel (unique id ``<mac>_<channel id>``, with
+    ``_insecure`` for the RTSP ones), only the first enabled by default, and one for the package
+    camera (channel 3) if it has one. They all identify the same camera, so any will do: the
+    enabled, secure, highest quality one is used, never the package camera.
+    """
+
+    def preference(entity: er.RegistryEntry) -> tuple[bool, bool, bool, int]:
+        channel, _, rest = entity.unique_id.partition("_")[2].partition("_")
+        number = int(channel) if channel.isdigit() else 99
+        package = number == 3 or "package" in entity.unique_id
+        return (entity.disabled_by is not None, package, "insecure" in rest, number)
+
+    cameras = [
+        entity
+        for entity in er.async_entries_for_device(
+            er.async_get(hass), device_id, include_disabled_entities=True
+        )
+        if entity.platform == UNIFIPROTECT_DOMAIN and entity.domain == "camera"
+    ]
+    if not cameras:
+        return None
+    return min(cameras, key=preference).entity_id
 
 
 @callback

@@ -59,6 +59,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     ATTR_ULP_ID,
     CONF_CAMERA_ENTITY_ID,
+    CONF_DOORBELL_DEVICE_ID,
     CONF_FINGERPRINT_USERS,
     CONF_NFC_TAGS,
     CONF_NOTIFY_FAILURE,
@@ -92,7 +93,7 @@ from .const import (
     RELEASE_MODE_RELAY,
     RELEASE_MODE_TIMER,
 )
-from .protect import async_get_event_entity_id
+from .protect import async_get_doorbell_camera_entity_id, async_get_event_entity_id
 from .webrtc_client import WebrtcSessions
 
 if TYPE_CHECKING:
@@ -147,10 +148,12 @@ def zwave_config_value(hass: HomeAssistant, entity_id: str, parameter: int) -> A
 
 @dataclass(frozen=True, kw_only=True)
 class DoorConfig:
-    """A door's settings, from its config subentry."""
+    """A door's settings, from its config subentry, with its doorbell's camera entity."""
 
     name: str
-    camera_entity_id: str
+    doorbell_device_id: str | None
+    # None if the doorbell's device has no camera entity (removed from UniFi Protect).
+    camera_entity_id: str | None
     release_entity_id: str
     release_mode: str
     release_seconds: float
@@ -162,12 +165,20 @@ class DoorConfig:
     notify_failure: tuple[str, ...]
 
     @classmethod
-    def from_data(cls, data: Mapping[str, Any]) -> DoorConfig:
+    def from_data(cls, hass: HomeAssistant, data: Mapping[str, Any]) -> DoorConfig:
         # Doors set up before 0.3.0 have one list of phones, for NFC entries and failures.
         legacy_notify = data.get(CONF_NOTIFY_SERVICES, ())
+        # Doors set up before 0.5.0 have the doorbell's camera entity, if it couldn't be migrated
+        # to its device.
+        device_id = data.get(CONF_DOORBELL_DEVICE_ID)
+        if device_id is not None:
+            camera_entity_id = async_get_doorbell_camera_entity_id(hass, device_id)
+        else:
+            camera_entity_id = data.get(CONF_CAMERA_ENTITY_ID)
         return cls(
             name=data[CONF_NAME],
-            camera_entity_id=data[CONF_CAMERA_ENTITY_ID],
+            doorbell_device_id=device_id,
+            camera_entity_id=camera_entity_id,
             release_entity_id=data[CONF_RELEASE_ENTITY_ID],
             release_mode=data.get(CONF_RELEASE_MODE, RELEASE_MODE_TIMER),
             release_seconds=float(data.get(CONF_RELEASE_SECONDS, DEFAULT_RELEASE_SECONDS)),
@@ -194,6 +205,13 @@ class DoorEntryData:
                 return door
         return None
 
+    def door_for_device(self, device_id: str) -> Door | None:
+        """The door with this device, or with this doorbell."""
+        for door in self.doors.values():
+            if device_id in (door.device_id, door.config.doorbell_device_id):
+                return door
+        return None
+
 
 class Door:
     """Releases one door and makes sure it locks again."""
@@ -203,7 +221,10 @@ class Door:
     ) -> None:
         self.hass = hass
         self._entry = entry
-        self.config = DoorConfig.from_data(subentry.data)
+        self.subentry_id = subentry.subentry_id
+        self.config = DoorConfig.from_data(hass, subentry.data)
+        # The door's own device, set when the door starts.
+        self.device_id: str | None = None
         self._unsubs: list[CALLBACK_TYPE] = []
         # The current release: started by async_release, ended by _async_finish.
         self._task: asyncio.Task[None] | None = None
@@ -216,6 +237,12 @@ class Door:
     def async_start(self) -> None:
         """Start listening for NFC and fingerprint scans, and watching the door release."""
 
+        if self.config.camera_entity_id is None:
+            _LOGGER.warning(
+                "%s: its doorbell has no camera in the UniFi Protect integration; reconfigure the "
+                "door to choose its doorbell again",
+                self.config.name,
+            )
         if self.config.nfc_tags:
             self._async_listen(EVENT_ENTITY_NFC, "NFC tags", self._async_nfc_scanned)
         if self.config.fingerprint_users:
@@ -233,7 +260,12 @@ class Door:
 
     @callback
     def _async_listen(self, key: str, what: str, action: Any) -> None:
-        entity_id = async_get_event_entity_id(self.hass, self.config.camera_entity_id, key)
+        camera_entity_id = self.config.camera_entity_id
+        entity_id = (
+            async_get_event_entity_id(self.hass, camera_entity_id, key)
+            if camera_entity_id
+            else None
+        )
         if entity_id is None:
             _LOGGER.warning(
                 "%s: %s are selected, but %s has no %s event entity in the UniFi Protect "
@@ -598,6 +630,7 @@ class Door:
             {
                 "type": event_type,
                 "door": self.config.name,
+                "door_device_id": self.device_id,
                 "camera_entity_id": self.config.camera_entity_id,
                 "release_entity_id": self.config.release_entity_id,
                 **{key: value for key, value in data.items() if value is not None},
