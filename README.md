@@ -10,6 +10,13 @@ UniFi Protect app does, so video starts quickly and talking to a visitor feels l
 > This project is not affiliated with, endorsed by or supported by Ubiquiti. UniFi and UniFi Protect
 > are trademarks of Ubiquiti Inc.
 
+## Why You Might Need This
+
+- You have a UniFi G4 Doorbell or G4 Doorbell Pro
+- You have a non-UniFi electric door release (e.g. Banham or Yale)
+- You want to use a wall-mounted tablet to speak to visitors at your door and let them in
+- You want to grant access via NFC cards and/or fingerprints
+
 ## User Guide
 
 The [user guide](docs/user-guide.md) walks you through setting it up, step by step, and explains
