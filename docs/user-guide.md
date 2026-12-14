@@ -50,18 +50,21 @@ Assistant Companion app.
 
 ### Step 1: Install the integration
 
-**With HACS:**
+**With the Marketplace:**
 
-1. In HACS, open the menu (⋮) and choose **Custom repositories**.
+1. Go to **Settings → Marketplace**, open the menu (⋮) and choose **Custom repositories**.
 2. Choose **Add from link**, enter `https://github.com/pnoffke/unifi-protect-door-entry` as the
    **GitHub link**, and choose **Add**.
 
-   ![Adding the custom repository in HACS](images/hacs-custom-repository.png)
+   ![Adding the custom repository in the Marketplace](images/marketplace-custom-repository.png)
 
-3. Search HACS for **UniFi Protect Door Entry**, open it and choose **Download**.
+3. Search the Marketplace for **UniFi Protect Door Entry**, open it and choose **Download**.
 4. Restart Home Assistant (**Settings → System → ⏻ → Restart Home Assistant**).
 
-**Without HACS:** copy the `custom_components/unifi_protect_door_entry` folder from this repository
+On Home Assistant 2026.10, the Marketplace is HACS, installed separately: the steps are much the
+same, starting from **HACS** in the sidebar.
+
+**Without the Marketplace:** copy the `custom_components/unifi_protect_door_entry` folder from this repository
 into the `custom_components` folder of your Home Assistant configuration, then restart Home
 Assistant.
 

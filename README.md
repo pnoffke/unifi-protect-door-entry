@@ -58,11 +58,14 @@ every setting.
 
 ## Installation
 
-### HACS
+### Marketplace
 
-1. In HACS, open the menu (⋮) → **Custom repositories**, and add
-   `https://github.com/pnoffke/unifi-protect-door-entry` with type **Integration**.
+1. In **Settings → Marketplace**, open the menu (⋮) → **Custom repositories** → **Add from link**,
+   and add `https://github.com/pnoffke/unifi-protect-door-entry`.
 2. Install **UniFi Protect Door Entry** and restart Home Assistant.
+
+On Home Assistant 2026.10, use HACS, installed separately: add the repository as a custom
+repository with type **Integration**.
 3. Go to **Settings → Devices & services → Add integration** and add **UniFi Protect Door Entry**.
 
 The integration adds the card to every dashboard itself: you don't need to add a dashboard resource.
@@ -220,7 +223,7 @@ npm install
 npm run build
 ```
 
-Commit the built file: HACS installs the integration folder as it is.
+Commit the built file: the Marketplace installs the integration folder as it is.
 
 Tests need Linux. On Windows, run them in Docker:
 
