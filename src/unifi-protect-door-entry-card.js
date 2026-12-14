@@ -1174,6 +1174,8 @@ class UnifiProtectDoorEntryCard extends LitElement {
       for (let str of event.streams) {
         this.webrtcStateholder.receivedStreams.set(str.id, str);
       }
+      // Which streams each transceiver carries, to find a stream's transceivers by its msid.
+      this.webrtcStateholder.transceiverStreamIds.set(event.transceiver, event.streams.map(str => str.id));
 
       let stream = null;
       for (let str of event.streams) {
@@ -1625,6 +1627,10 @@ class UnifiProtectDoorEntryCard extends LitElement {
           );
         }
         lastHeaderId = decoded.id;
+        const talkback = this.webrtcStateholder.talkbackStateholder;
+        if (talkback && talkback.requestId == decoded.id && decoded.statusCode >= 400) {
+          this.talkbackFailed(decoded.statusCode, decoded.statusMessage);
+        }
       }
       else if (type == BINME_BODY) {
         if (TRACE_DATACHANNELS) {
@@ -1889,10 +1895,14 @@ class UnifiProtectDoorEntryCard extends LitElement {
 
     // Configure the local (talkback) audio.
     //
+    // The doorbell's talkback session is opened on the first press and kept until the connection
+    // closes: releasing the button only stops sending the microphone, and pressing it again sends
+    // it on the same session. Removing the session doesn't free the doorbell's talkback straight
+    // away, so a new one asked for soon after is refused (503).
+    //
     // Every press and every release starts a new "talk session" (localAudioSeq). The press path
-    // awaits the microphone and then waits for two data-channel responses, so the button can be
-    // released (or released and pressed again) at any of those points. Each async step checks it
-    // still belongs to the current session before acting, and cleans up after itself if not.
+    // awaits the microphone, so the button can be released (or released and pressed again) before
+    // it opens: the press path checks it still belongs to the current session before acting.
     if (this.webrtcStateholder.localAudioEnabled == withLocalAudio) {
       return;
     }
@@ -1900,6 +1910,7 @@ class UnifiProtectDoorEntryCard extends LitElement {
 
     if (withLocalAudio) {
       const seq = ++this.webrtcStateholder.localAudioSeq;
+      this.talkbackError = null;
 
       try {
         await this.getLocalAudio();
@@ -1925,43 +1936,69 @@ class UnifiProtectDoorEntryCard extends LitElement {
       this.muteRemoteAudio(true);
       this.webrtcStateholder.remoteAudioMutedForTalkback = true;
 
-      this.webrtcStateholder.livestream20Stateholder = this.sendLivestreamRequest(this.webrtcStateholder.api1DcStateholder, 2, 0, (msid20) => {
-        if (seq != this.webrtcStateholder.localAudioSeq) {
+      // The talkback session is open, or being opened: it sends the microphone once it's ready.
+      const ws = this.webrtcStateholder;
+      if (ws.livestream20Stateholder) {
+        this.attachTalkbackAudio();
+        return;
+      }
+      // Open it: a livestream of the doorbell's audio channel, then a talkback session on it.
+      ws.livestream20Stateholder = this.sendLivestreamRequest(ws.api1DcStateholder, 2, 0, () => {
+        if (ws !== this.webrtcStateholder) {
           return;
         }
-        const talkbackStateholder = this.sendTalkbackRequest((msid) => {
-          if (seq != this.webrtcStateholder.localAudioSeq || !this.webrtcStateholder.localAudioStream) {
-            // Released before the talkback session was ready: close it straight away.
-            this.sendRemoveTrackRequest(msid);
-            return;
-          }
-          const firstLocalAudioTrack = this.webrtcStateholder.localAudioStream.getTracks()[0];
-          this.configureTranceivers(msid, 'audio', null, firstLocalAudioTrack);
-        });
-        talkbackStateholder.seq = seq;
-        this.webrtcStateholder.talkbackStateholder = talkbackStateholder;
+        ws.talkbackStateholder = this.sendTalkbackRequest(() => this.attachTalkbackAudio());
       });
     }
     else {
-      const stoppingSeq = this.webrtcStateholder.localAudioSeq++;
+      this.webrtcStateholder.localAudioSeq++;
 
       if (this.webrtcStateholder.remoteAudioMutedForTalkback) {
         this.muteRemoteAudio(false);
         this.webrtcStateholder.remoteAudioMutedForTalkback = false;
       }
 
-      // Close this session's talkback track if it's established. If its response is still pending,
-      // the talkback callback sees the session has ended and closes it when it arrives.
-      const talkbackStateholder = this.webrtcStateholder.talkbackStateholder;
-      if (talkbackStateholder && talkbackStateholder.seq == stoppingSeq && talkbackStateholder.msid) {
-        this.configureTranceivers(talkbackStateholder.msid, 'audio', null, null);
-        this.sendRemoveTrackRequest(talkbackStateholder.msid);
-      }
-
-      // If the microphone is still opening, the press path releases it once it resolves.
+      // Stop sending the microphone, keeping the talkback session for the next press. If the
+      // microphone is still opening, the press path releases it once it resolves.
+      this.attachTalkbackAudio();
       this.releaseLocalAudio();
     }
 
+  }
+
+  /**
+   * Send the microphone on the talkback session while the button is held, and nothing otherwise.
+   * Does nothing until the session is open: its response calls this again.
+   */
+  attachTalkbackAudio() {
+    const ws = this.webrtcStateholder;
+    const msid = ws.talkbackStateholder && ws.talkbackStateholder.msid;
+    if (!msid) {
+      return;
+    }
+    const track = ws.localAudioEnabled && ws.localAudioStream ? ws.localAudioStream.getTracks()[0] : null;
+    this.configureTranceivers(msid, 'audio', null, track);
+  }
+
+  /**
+   * The doorbell refused the talkback session (503 while another is still open, for example).
+   * Stop talking, and ask for a new session on the next press.
+   */
+  talkbackFailed(statusCode, statusMessage) {
+    const ws = this.webrtcStateholder;
+    console.warn(`unifi-protect-door-entry-card.talkbackFailed - talkback refused: ${statusCode} ${statusMessage}`);
+    if (ws.livestream20Stateholder && ws.livestream20Stateholder.msid) {
+      this.sendRemoveTrackRequest(ws.livestream20Stateholder.msid);
+    }
+    ws.livestream20Stateholder = null;
+    ws.talkbackStateholder = null;
+    this.talkbackError = new Error(statusCode == 503
+      ? "the doorbell is busy talking to another device. Try again in a moment."
+      : `${statusCode} ${statusMessage || ''}`.trim());
+    if (ws.localAudioEnabled) {
+      this.configureLocalAudio(false);
+    }
+    this.requestUpdate();
   }
 
   releaseLocalAudio() {
@@ -2014,7 +2051,9 @@ class UnifiProtectDoorEntryCard extends LitElement {
       if (!receiverTrack || receiverTrack.kind != kind) {
         continue;
       }
-      if (msid && receiverTrack.id.indexOf(msid) < 0) {
+      // The msid is in the ids of the track's streams (browsers make up their own track ids).
+      if (msid && receiverTrack.id.indexOf(msid) < 0
+        && !(this.webrtcStateholder.transceiverStreamIds.get(transceiver) || []).some(id => id.indexOf(msid) >= 0)) {
         continue;
       }
       if (direction) {
@@ -2627,6 +2666,8 @@ class WebrtcStateholder {
   remoteVideoStream;
   remoteAudioStream;
   receivedStreams = new Map();
+  // The ids of the streams each transceiver carries (see ontrack).
+  transceiverStreamIds = new Map();
   packageStream = null;
 
   localAudioStream;
